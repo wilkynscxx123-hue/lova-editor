@@ -1,0 +1,13 @@
+Lova Editor includes these open-source parts:
+
+mediabunny 1.66.8 - MPL-2.0
+onnxruntime-web 1.31.1 - MIT
+@huggingface/transformers 4.3.2 - Apache-2.0
+
+AI models:
+U-2-Netp (background removal) - Apache-2.0 - github.com/xuebinqin/U-2-Net
+Real-ESRGAN general x4 v3 (upscaling) - BSD-3-Clause - github.com/xinntao/Real-ESRGAN
+DDColor tiny (colorizing) - Apache-2.0 - github.com/piddnad/DDColor
+Whisper tiny (captions) - Apache-2.0 - github.com/openai/whisper
+MediaPipe selfie multiclass (body parts) - Apache-2.0 - ai.google.dev/edge/mediapipe
+SCHP ATR (detailed body parts) - MIT - github.com/GoGoDuck912/Self-Correction-Human-Parsing

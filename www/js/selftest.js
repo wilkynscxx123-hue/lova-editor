@@ -1,0 +1,112 @@
+// Drives the real app end to end. Open index.html?selftest, or ?selftest=quick to skip the AI models.
+import * as C from './core.js';
+import * as U from './ui.js';
+import * as M from './media.js';
+import * as AI from './ai.js';
+import { EFFECTS, PRESETS, newFx } from './effects.js';
+import { applyPreset, assist, buildPanel, tools } from './panels.js';
+import { Renderer, BLENDS } from './gl.js';
+import { makeBackup, readBackup } from './backup.js';
+import { prefs, THEMES } from './prefs.js';
+
+const results = [], errors = [], quick = new URLSearchParams(location.search).get('selftest') === 'quick';
+const say = m => { console.log(m); window.webkit?.messageHandlers?.lova?.postMessage({ op: 'log', text: String(m) }); };
+const realError = console.error; console.error = (...a) => { errors.push(a.map(x => x?.stack || x?.message || String(x)).join(' ').slice(0, 400)); realError(...a); };
+addEventListener('error', e => errors.push('window: ' + e.message));
+const ok = (v, m) => { if (!v) throw new Error(m); };
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const test = async (name, fn) => {
+  const t = performance.now(), before = errors.length; let r;
+  try { const info = await Promise.race([fn(), wait(240000).then(() => { throw new Error('timed out'); })]); r = { name, ok: true, info: info ?? '' }; } catch (e) { r = { name, ok: false, info: e?.message || String(e) }; }
+  if (errors.length > before) { r.ok = false; r.info += ' | logged: ' + errors.slice(before).join(' ; '); }
+  r.ms = Math.round(performance.now() - t); results.push(r); say(`${r.ok ? 'PASS' : 'FAIL'} ${name} (${r.ms} ms) ${typeof r.info === 'string' ? r.info : JSON.stringify(r.info)}`);
+};
+const pixel = (src, x, y) => { const c = M.makeCanvas(1, 1), g = c.getContext('2d'); g.drawImage(src, -x, -y); return [...g.getImageData(0, 0, 1, 1).data]; };
+const close = (a, b, d = 40) => a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) <= d);
+const wav = (fn, sec, rate = 44100) => { const n = sec * rate, b = new DataView(new ArrayBuffer(44 + n * 2)), s = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0))); s(0, 'RIFF'); b.setUint32(4, 36 + n * 2, true); s(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, rate, true); b.setUint32(28, rate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); s(36, 'data'); b.setUint32(40, n * 2, true); for (let i = 0; i < n; i++) b.setInt16(44 + i * 2, Math.max(-1, Math.min(1, fn(i / rate))) * 32000, true); return new File([b], 'beat.wav', { type: 'audio/wav' }); };
+const picture = () => { // a simple drawn person on a plain wall
+  const c = M.makeCanvas(480, 640), g = c.getContext('2d'), oval = (x, y, a, b, f) => { g.fillStyle = f; g.beginPath(); g.ellipse(x, y, a, b, 0, 0, 7); g.fill(); };
+  g.fillStyle = '#9fb7c4'; g.fillRect(0, 0, 480, 640); oval(240, 205, 112, 132, '#2b1a12'); g.fillStyle = '#c98f6d'; g.fillRect(205, 300, 70, 80); oval(240, 230, 82, 104, '#d8a27f');
+  g.fillStyle = '#27457c'; g.beginPath(); g.roundRect(90, 370, 300, 280, 70); g.fill(); oval(208, 215, 11, 7, '#fff'); oval(272, 215, 11, 7, '#fff'); oval(208, 215, 5, 6, '#241610'); oval(272, 215, 5, 6, '#241610'); oval(240, 252, 9, 15, '#c48d6a'); oval(240, 290, 26, 8, '#a9483f'); return c;
+};
+const exportNow = async (p, opt = {}) => { const r = new Renderer(document.createElement('canvas')); try { return await M.exportVideo(p, { height: 360, fps: 30, quality: .2, ...opt }, r, () => {}, () => false); } finally { r.destroy(); } };
+const P = () => U.S.p, keep = {};
+
+await U.boot();
+const mine = new Set((await M.db.all('projects')).map(p => p.id)); // projects that were here before the test
+await test('home screen opens', () => { ok(!U.$('home').hidden && document.querySelectorAll('.sizes button').length === 4, 'no home screen'); return { gl: !!document.createElement('canvas').getContext('webgl2'), secure: isSecureContext, video: typeof VideoEncoder, audio: typeof AudioEncoder, ua: navigator.userAgent.slice(0, 140) }; });
+await test('new project and layers', async () => {
+  await U.openProject(C.newProject('Self test', 720, 1280)); U.addText('Hello'); U.addShape('star'); await wait(150); ok(P().layers.length === 2, 'layers missing');
+});
+await test('every effect draws without a graphics error', () => {
+  const r = new Renderer(document.createElement('canvas')), src = picture(), bad = []; r.resize(120, 160);
+  for (const id in EFFECTS) { const p = C.newProject('', 480, 640), l = C.newLayer('image', '', 0, 2); l.fx.push(newFx(id)); p.layers.push(l); r.render(p, .7, () => ({ el: src, version: 1, w: 480, h: 640 })); if (r.gl.getError()) bad.push(id); }
+  for (const b of BLENDS) { const p = C.newProject('', 480, 640), l = C.newLayer('image', '', 0, 2), k = C.newLayer('image', '', 0, 2); l.blend = b; l.depth = 30; l.props.ry = 30; p.layers.push(l, k); r.render(p, .7, () => ({ el: src, version: 1, w: 480, h: 640 })); if (r.gl.getError()) bad.push(b); }
+  r.destroy(); ok(!bad.length, bad.join()); return `${Object.keys(EFFECTS).length} effects, ${BLENDS.length} blend modes`;
+});
+await test('every preset works on short and long layers', () => {
+  const l = P().layers[0]; for (const d of [.4, 5]) for (const x of PRESETS) { l.dur = d; l.fx = []; applyPreset(l, x[0]); U.draw(); } l.fx = []; Object.keys(C.PROPS).forEach(n => l.props[n] = C.PROPS[n][4]); l.dur = 3; U.commit(); return `${PRESETS.length} presets`;
+});
+await test('export a video with sound', async () => {
+  const p = C.newProject('Clip', 640, 360), s = C.newLayer('solid', 's', 0, 1, { color: '#e02020' }), s2 = C.newLayer('solid', 's2', 1, 1, { color: '#2040e0' });
+  keep.beat = await M.importFile(wav(t => { const k = t % .5; return Math.sin(440 * k) * Math.exp(-k * 18); }, 4)); ok(keep.beat.audio && Math.abs(keep.beat.dur - 4) < .05, 'wav did not import');
+  p.layers.push(s, s2, C.newLayer('audio', 'a', 0, 2, { media: keep.beat.id })); keep.file = await exportNow(p); ok(keep.file.size > 5000, 'file too small'); return `${keep.file.name} ${keep.file.size} bytes`;
+});
+await test('import that video again', async () => {
+  const m = keep.clip = await M.importFile(keep.file); ok(m.w === 640 && m.h === 360 && Math.abs(m.dur - 2) < .15, `${m.w}x${m.h} ${m.dur}s`); ok(m.hasAudio, 'sound is missing');
+  const r = await M.frameReader(m); const a = pixel(await r.next(.5), 300, 180), b = pixel(await r.next(1.5), 300, 180), c = pixel(await r.next(.2), 300, 180); await r.close(); ok(close(a, [224, 32, 32]) && close(b, [32, 64, 224]) && close(c, a), `${a} / ${b} / ${c}`); return `${m.dur.toFixed(2)} s`;
+});
+await test('reverse, speed curve and cuts export correctly', async () => {
+  const p = C.newProject('Rev', 640, 360), l = C.newLayer('video', 'v', 0, 2, { media: keep.clip.id }); p.layers.push(l); C.reverse(l); const b = C.split(p, l, 1.2); ok(b, 'split failed'); b.props.speed = { k: [{ t: 0, v: -1, e: 'hold' }, { t: .8, v: -1 }] };
+  const m = await M.importFile(await exportNow(p)), r = await M.frameReader(m), a = pixel(await r.next(.4), 300, 180), z = pixel(await r.next(1.7), 300, 180); await r.close(); ok(close(a, [32, 64, 224]) && close(z, [224, 32, 32]), `${a} / ${z}`);
+});
+await test('playback runs and shows the picture', async () => {
+  const l = U.newMediaLayer(keep.clip, 0); P().layers = [l]; U.S.t = 0; U.commit(); await wait(900); U.play(); await wait(900); const t = U.S.t, c = U.getRenderer().canvas, px = pixel(c, c.width / 2, c.height / 2); ok(U.S.playing, 'stopped early'); await wait(1700); ok(!U.S.playing, 'did not stop at the end'); ok(t > .4 && t < 1.4, 'clock at ' + t); ok(close(px, [224, 32, 32], 60) || close(px, [32, 64, 224], 60), 'picture ' + px); return `clock ${t.toFixed(2)} s`;
+});
+await test('cut frames, masks, mattes, links and camera draw', async () => {
+  const p = P(), a = U.addShape('ellipse'), v = p.layers.at(-1), n = U.addLayer(C.newLayer('null', 'Null 1', 0, 3)), cam = U.addLayer(C.newLayer('camera', 'Cam', 0, 3)); a.parent = n.id; n.props.x = 100; cam.props.ry = 12;
+  p.layers = [cam, n, a, v]; v.matteBy = 'alpha'; v.masks = [C.newMask('rect', 300, 200), C.newMask('path', 9, 9, { pts: [[0, 0], [100, 0], [50, 90]], mode: 'sub' }), C.newMask('ellipse', 80, 80, { mode: 'intersect', invert: true })]; v.pins = [{ u: .2, v: .5, dx: 0, dy: 0 }, { u: .8, v: .5, dx: 60, dy: -30 }]; a.start = n.start = 0; U.seek(.5); U.commit(); await wait(400); ok(!U.getRenderer().gl.getError(), 'graphics error');
+});
+await test('every tool panel opens for every layer', async () => {
+  const p = C.newProject('Panels', 1080, 1920); await U.openProject(p); const img = keep.img = await M.importFile(new File([await M.toBlob(picture())], 'person.png', { type: 'image/png' }));
+  const ls = [U.newMediaLayer(keep.clip, 0), U.newMediaLayer(img, 0), U.newMediaLayer(keep.beat, 0)]; for (const l of ls) U.addLayer(l); U.addText('Words'); U.addShape('heart'); for (const t of ['solid', 'adjust', 'camera', 'null']) U.addLayer(C.newLayer(t, t, 0, 3, t === 'solid' ? { color: '#336699' } : {}));
+  const names = ['transform', 'camera', 'speed', 'volume', 'blend', 'fx', 'fxadd', 'presets', 'masks', 'puppet', 'track', 'ai', 'parts', 'link', 'keys', 'text', 'textanim', 'shape', 'solid', 'shapes', 'captions', 'beats', 'assistant', 'project', 'export', 'look']; let n = 0;
+  const only = { text: ['text'], textanim: ['text'], shape: ['shape'], solid: ['solid'], speed: ['video', 'audio'], volume: ['video', 'audio'], track: ['video'], ai: ['video', 'image'], parts: ['video', 'image'], camera: ['camera'] }, visual = ['fx', 'fxadd', 'presets', 'masks', 'puppet', 'blend'];
+  for (const l of p.layers) { U.select(l.id); ok(tools(l).every(t => t[1] && typeof t[2] === 'function'), 'bad tool'); for (const name of names) { if (only[name] && !only[name].includes(l.type) || visual.includes(name) && !C.VISUAL(l)) continue; U.openPanel(name); ok(!U.$('panel').hidden && U.$('panel').querySelector('.body').children.length, `${name} on ${l.type}`); ok(!/undefined|NaN|\[object/.test(U.$('panel').textContent), `${name} on ${l.type} shows a broken value`); n++; } }
+  U.openPanel(null); return `${n} panels`;
+});
+await test('controls, keyframes, undo and redo', async () => {
+  const l = P().layers.find(l => l.type === 'shape'); U.select(l.id); U.openPanel('transform'); U.seek(0); await wait(60); const row = [...document.querySelectorAll('.prop')].find(r => r.textContent.includes('Rotation')); row.querySelector('.dia').click(); U.seek(1); await wait(60);
+  const s = [...document.querySelectorAll('.prop')].find(r => r.textContent.includes('Rotation')).querySelector('[type=range]'); s.value = 90; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change')); const now = () => P().layers.find(x => x.id === l.id).props.rot; ok(now().k?.length === 2, 'keyframe missing'); ok(Math.abs(C.at(now(), .5) - 45) < 2, 'motion is wrong');
+  U.travel(-1); ok(now().k.length === 1, 'undo'); U.travel(1); ok(now().k.length === 2, 'redo'); U.openPanel('curve', { path: ['props', 'rot'], from: { name: 'transform' } }); ok(document.querySelector('.curve svg'), 'curve editor'); U.openPanel(null);
+});
+await test('assistant edits the project', async () => {
+  U.select(P().layers.find(l => l.type === 'video').id); const r = await assist('Slow motion 50%, add glow and film grain, zoom in slowly then add text "Day one"'); const v = P().layers.find(l => l.type === 'video'); ok(v.props.speed === .5 && v.fx.length === 2 && v.props.scale.k && P().layers[0].text?.text === 'Day one', r.join(' ')); const b = await assist('mark the beats'); ok(P().markers.length >= 6, b.join()); return [...r, ...b].join(' ');
+});
+await test('save, reload and back up', async () => {
+  await U.save(); const id = P().id, n = P().layers.length, back = makeBackup(P()); const p = await readBackup(back); ok(p.id !== id && p.layers.length === n, 'backup'); await U.openProject(p); ok(P().layers.filter(l => l.media).every(l => M.media.has(l.media)), 'backup media'); await M.db.del('projects', p.id); await readBackup(new File(['nonsense file'], 'x.lova')).then(() => { throw new Error('accepted a broken backup'); }, e => ok(/not a Lova backup/.test(e.message), e.message)); return `${back.size} bytes`;
+});
+await test('themes and layouts', async () => { for (const t in THEMES) for (const l of ['standard', 'preview', 'timeline', 'middle']) { prefs.theme = t; prefs.layout = l; dispatchEvent(new Event('lovalook')); await wait(30); ok(U.$('stage').clientHeight > 60 && U.$('timeline').clientHeight > 40, `${t} ${l}`); } prefs.theme = 'Ember'; prefs.layout = 'standard'; dispatchEvent(new Event('lovalook')); });
+if (!quick) {
+  const still = C.newLayer('image', 'i', 0, 2), vid = C.newLayer('video', 'v', 0, .5, {}), no = () => false;
+  await test('AI: remove background', async () => { const id = await AI.cutSubject(still, keep.img, () => {}, no), x = M.mattes.get(id), at = (u, v) => x.frames[0][Math.floor(v * 320) * 320 + Math.floor(u * 320)]; ok(at(.5, .4) > 180 && at(.04, .05) < 60, `middle ${at(.5, .4)}, corner ${at(.04, .05)}`); return `middle ${at(.5, .4)}, corner ${at(.04, .05)}`; });
+  const photo = await fetch('person.jpg').catch(() => null), man = photo?.ok ? await M.importFile(new File([await photo.blob()], 'person.jpg', { type: 'image/jpeg' })) : null; // test files are not shipped
+  const spot = (id, u, v) => { const x = M.mattes.get(id), s = x.size; return x.frames[0][Math.floor(v * s) * s + Math.floor(u * s)]; };
+  await test('AI: body parts, fast', async () => { const m = man || keep.img, f = await AI.findParts(still, m, 'fast'); if (man) ok(['Hair', 'Face', 'Clothes', 'Body skin'].every(n => f.includes(n)), 'found ' + f); const ids = await AI.cutParts(still, m, 'fast', f.map(x => [x]), () => {}, no); if (man) { const face = ids[f.indexOf('Face')], cloth = ids[f.indexOf('Clothes')]; ok(spot(face, .41, .33) > 180 && spot(face, .5, .75) < 60 && spot(cloth, .3, .8) > 180 && spot(cloth, .41, .33) < 60, `face ${spot(face, .41, .33)}, clothes ${spot(cloth, .3, .8)}`); } ok(ids.length === f.length && ids.every(i => M.mattes.has(i)), 'masks'); return f.join(', '); });
+  await test('AI: body parts, detailed', async () => { const f = await AI.findParts(still, man || keep.img, 'full'); ok(f.length && (!man || f.includes('Face') && f.includes('Hair')), 'found ' + f); return f.join(', '); });
+  await test('AI: body parts on video', async () => { const ids = await AI.cutParts(vid, keep.clip, 'fast', [['Hair'], ['Clothes']], () => {}, no); ok(M.mattes.get(ids[0]).frames.length === 7, 'frames ' + M.mattes.get(ids[0]).frames.length); });
+  await test('AI: follow a face and find shots', async () => {
+    const p = C.newProject('', 640, 360), a = C.newLayer('image', 'a', 0, 1, { media: (man || keep.img).id }), b = C.newLayer('solid', 'b', 1, 1, { color: '#e0e020' }); a.props.scale = 60; a.props.x = { k: [{ t: 0, v: -120, e: C.EASES.Linear }, { t: 1, v: 120 }] }; p.layers.push(a, b);
+    const m = await M.importFile(await exportNow(p)), l = C.newLayer('video', 'v', 0, m.dur, { media: m.id }), cuts = await AI.sceneCuts(l, m, () => {}, no); ok(cuts.length === 1 && Math.abs(cuts[0] - 1) < .15, 'cuts ' + cuts);
+    l.dur = .9; const pts = await AI.followFace(l, m, () => {}, no); if (man) ok(pts.length > 5 && pts.at(-1)[1] - pts[0][1] > .12, JSON.stringify(pts)); return `cut at ${cuts[0].toFixed(2)} s, ${pts.length} face points`;
+  });
+  await test('AI: upscale', async () => { const c = M.makeCanvas(120, 80); c.getContext('2d').drawImage(picture(), 0, 0, 480, 640, 0, 0, 120, 80); const m = await AI.upscale(await M.addImage(c, 'tiny'), () => {}); ok(m.w === 480 && m.h === 320, `${m.w}x${m.h}`); ok(close(pixel(m.canvas, 20, 20), pixel(c, 5, 5), 30), 'colors changed'); });
+  await test('AI: colorize', async () => { const c = M.makeCanvas(480, 640), g = c.getContext('2d'); g.drawImage(picture(), 0, 0); const d = g.getImageData(0, 0, 480, 640); for (let i = 0; i < d.data.length; i += 4) d.data[i] = d.data[i + 1] = d.data[i + 2] = d.data[i] * .3 + d.data[i + 1] * .59 + d.data[i + 2] * .11; g.putImageData(d, 0, 0); const m = await AI.colorize(await M.addImage(c, 'gray')), px = pixel(m.canvas, 240, 230); ok(Math.max(...px.slice(0, 3)) - Math.min(...px.slice(0, 3)) > 6, 'still gray ' + px); return 'face ' + px.slice(0, 3); });
+  await test('AI: captions', async () => { let snd; const f = await fetch('speech.wav').catch(() => null); if (f?.ok) { const m = await M.importFile(new File([await f.blob()], 'speech.wav', { type: 'audio/wav' })), p = C.newProject('', 9, 9); p.layers.push(C.newLayer('audio', 's', 0, m.dur, { media: m.id })); snd = M.mix(p, 0, m.dur); } else snd = [0, 1].map(() => Float32Array.from({ length: 44100 * 2 }, (_, i) => Math.sin(i / 20) * .3)); const r = await AI.captions(snd, 'en', () => {}); if (f?.ok) ok(/editor/i.test(r.map(x => x.text).join(' ')), JSON.stringify(r)); return JSON.stringify(r).slice(0, 300); });
+  AI.stop();
+}
+if (window.webkit?.messageHandlers?.lova) await test('iPhone: hand a file to the share sheet', async () => { await M.saveFile(keep.file); const n = await window.webkit.messageHandlers.lova.postMessage({ op: 'size' }); ok(n === keep.file.size, `${n} of ${keep.file.size} bytes`); });
+U.S.p = null; for (const p of await M.db.all('projects')) if (!mine.has(p.id)) await M.db.del('projects', p.id);
+const failed = results.filter(r => !r.ok);
+window.__result = { passed: results.length - failed.length, failed: failed.map(f => `${f.name}: ${f.info}`), errors };
+say(`DONE ${window.__result.passed} passed, ${failed.length} failed`);

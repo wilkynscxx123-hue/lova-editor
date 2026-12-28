@@ -1,0 +1,6 @@
+node_modules/
+build/
+.claude/
+# Only used by the self-test, never shipped
+www/speech.wav
+www/person.jpg
