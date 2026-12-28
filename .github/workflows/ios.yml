@@ -7,19 +7,22 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Build the IPA
+      - name: Build the IPA and the simulator app, while the simulator starts
         run: |
+          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys,re; d=json.load(sys.stdin)['devices']; r=[(tuple(map(int,re.findall(r'\d+',k.split('iOS-')[1]))),x['udid'],x['name']) for k,v in d.items() if 'iOS-' in k for x in v if x['name'].startswith('iPhone')]; m=max(r); print(m[1]); print(m,file=sys.stderr)")
+          echo "ID=$ID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$ID"
+          bash ios/build.sh iphonesimulator build/sim & sim=$!
           bash ios/build.sh iphoneos build/Payload
-          (cd build && zip -qry LovaEditor.ipa Payload)
+          (cd build && zip -qry -1 LovaEditor.ipa Payload)
           ls -la build/LovaEditor.ipa
+          wait $sim
       - uses: actions/upload-artifact@v4
         with: { name: LovaEditor-ipa, path: build/LovaEditor.ipa, compression-level: 0 }
       - name: Self-test in the iPhone simulator
         run: |
-          bash ios/build.sh iphonesimulator build/sim
           codesign --force --sign - build/sim/LovaEditor.app
-          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys,re; d=json.load(sys.stdin)['devices']; r=[(tuple(map(int,re.findall(r'\d+',k.split('iOS-')[1]))),x['udid'],x['name']) for k,v in d.items() if 'iOS-' in k for x in v if x['name'].startswith('iPhone')]; m=max(r); print(m[1]); print(m,file=sys.stderr)")
-          xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID" -b > /dev/null
+          xcrun simctl bootstatus "$ID" -b > /dev/null
           xcrun simctl install "$ID" build/sim/LovaEditor.app
           SIMCTL_CHILD_LOVA_SELFTEST=full xcrun simctl launch --console-pty "$ID" app.lova.editor > build/selftest.log 2>&1 &
           for i in $(seq 150); do sleep 5; [ "$i" = 4 ] && xcrun simctl io "$ID" screenshot build/early.png; grep -q '^DONE' build/selftest.log && break; done
