@@ -1,9 +1,12 @@
 name: iPhone app
-on: workflow_dispatch # by hand only: Mac minutes count ten times against the free monthly allowance
+on: workflow_dispatch
 permissions: { contents: read }
 jobs:
   ipa:
-    runs-on: macos-latest
+    strategy: # asks for every free Mac type, because one type alone can be busy for a long time. The -large ones cost money.
+      fail-fast: false
+      matrix: { os: [macos-26, macos-15, macos-26-intel, macos-15-intel] }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -18,7 +21,7 @@ jobs:
           ls -la build/LovaEditor.ipa
           wait $sim
       - uses: actions/upload-artifact@v4
-        with: { name: LovaEditor-ipa, path: build/LovaEditor.ipa, compression-level: 0 }
+        with: { name: "LovaEditor-ipa-${{ matrix.os }}", path: build/LovaEditor.ipa, compression-level: 0 }
       - name: Self-test in the iPhone simulator
         run: |
           codesign --force --sign - build/sim/LovaEditor.app
@@ -32,7 +35,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: selftest
+          name: selftest-${{ matrix.os }}
           path: |
             build/*.png
             build/selftest.log
