@@ -1,7 +1,7 @@
 // The editor shell: state, undo, autosave, preview stage, timeline, playback and the home screen.
 import * as C from './core.js';
 import { Renderer } from './gl.js';
-import { Preview, Player, sources, media, mattes, load, loadMatte, importFile, db, sweep, thumbOf, ctx } from './media.js';
+import { Preview, Player, sources, media, mattes, load, loadMatte, reloadPictures, importFile, db, sweep, thumbOf, ctx } from './media.js';
 import { prefs, loadPrefs, applyLook } from './prefs.js';
 import { readBackup } from './backup.js';
 import { drawText, newText, newShape } from './text.js';
@@ -474,7 +474,7 @@ export async function openProject(p) {
   Object.assign(S, { p, t: 0, sel: null, panel: null, mode: null, hist: [JSON.stringify(p)], hi: 0 });
   $('home').hidden = true; $('editor').hidden = false;
   if (!renderer) {
-    renderer = new Renderer($('view')); renderer.onrestore = draw; preview = new Preview(draw);
+    renderer = new Renderer($('view')); renderer.onrestore = () => { draw(); reloadPictures().then(() => { renderer.textures.clear(); draw(); }).catch(fail); }; preview = new Preview(draw);
     new ResizeObserver(() => { layoutStage(); renderTimeline(); }).observe($('stage'));
   }
   renderTransport(); layoutStage(); refreshAll(); await save();

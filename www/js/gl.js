@@ -212,9 +212,14 @@ export class Renderer {
   }
 
   // sourceOf(layer, t) gives {el, version, w, h, mip?, matte?} or null when nothing can be drawn yet.
+  // Returns false when the device has taken the graphics chip away; onrestore runs once it is back.
   render(p, t, sourceOf) {
+    if (this.gl.isContextLost()) return false;
+    try { this.paint(p, t, sourceOf); } catch (e) { if (!this.gl.isContextLost()) throw e; }
+    return !this.gl.isContextLost();
+  }
+  paint(p, t, sourceOf) {
     const gl = this.gl;
-    if (gl.isContextLost()) return;
     this.frame = (this.frame || 0) + 1;
     gl.disable(gl.BLEND);
     let acc = this.take();

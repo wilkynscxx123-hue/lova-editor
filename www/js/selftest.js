@@ -38,11 +38,12 @@ await test('home screen opens', () => { ok(!U.$('home').hidden && document.query
 await test('new project and layers', async () => {
   await U.openProject(C.newProject('Self test', 720, 1280)); U.addText('Hello'); U.addShape('star'); await wait(150); ok(P().layers.length === 2, 'layers missing');
 });
-await test('every effect draws without a graphics error', () => {
-  const r = new Renderer(document.createElement('canvas')), src = picture(), bad = []; r.resize(120, 160);
-  for (const id in EFFECTS) { const p = C.newProject('', 480, 640), l = C.newLayer('image', '', 0, 2); l.fx.push(newFx(id)); p.layers.push(l); r.render(p, .7, () => ({ el: src, version: 1, w: 480, h: 640 })); if (r.gl.getError()) bad.push(id); }
-  for (const b of BLENDS) { const p = C.newProject('', 480, 640), l = C.newLayer('image', '', 0, 2), k = C.newLayer('image', '', 0, 2); l.blend = b; l.depth = 30; l.props.ry = 30; p.layers.push(l, k); r.render(p, .7, () => ({ el: src, version: 1, w: 480, h: 640 })); if (r.gl.getError()) bad.push(b); }
-  r.destroy(); ok(!bad.length, bad.join()); return `${Object.keys(EFFECTS).length} effects, ${BLENDS.length} blend modes`;
+await test('every effect draws without a graphics error', async () => {
+  const r = new Renderer(document.createElement('canvas')), src = picture(), bad = []; let lost = 0;
+  const show = async p => { while (!r.render(p, .7, () => ({ el: src, version: 1, w: 480, h: 640 }))) { ok(++lost < 4, 'graphics lost again and again'); await new Promise((y, n) => { r.onrestore = y; setTimeout(() => n(new Error('graphics never came back')), 15000); }); r.resize(120, 160); } }; r.resize(120, 160);
+  for (const id in EFFECTS) { const p = C.newProject('', 480, 640), l = C.newLayer('image', '', 0, 2); l.fx.push(newFx(id)); p.layers.push(l); await show(p); if (r.gl.getError()) bad.push(id); }
+  for (const b of BLENDS) { const p = C.newProject('', 480, 640), l = C.newLayer('image', '', 0, 2), k = C.newLayer('image', '', 0, 2); l.blend = b; l.depth = 30; l.props.ry = 30; p.layers.push(l, k); await show(p); if (r.gl.getError()) bad.push(b); }
+  r.destroy(); ok(!bad.length, bad.join()); return `${Object.keys(EFFECTS).length} effects, ${BLENDS.length} blend modes, graphics lost ${lost} times`;
 });
 await test('every preset works on short and long layers', () => {
   const l = P().layers[0]; for (const d of [.4, 5]) for (const x of PRESETS) { l.dur = d; l.fx = []; applyPreset(l, x[0]); U.draw(); } l.fx = []; Object.keys(C.PROPS).forEach(n => l.props[n] = C.PROPS[n][4]); l.dur = 3; U.commit(); return `${PRESETS.length} presets`;
@@ -55,6 +56,11 @@ await test('export a video with sound', async () => {
 await test('import that video again', async () => {
   const m = keep.clip = await M.importFile(keep.file); ok(m.w === 640 && m.h === 360 && Math.abs(m.dur - 2) < .15, `${m.w}x${m.h} ${m.dur}s`); ok(m.hasAudio, 'sound is missing');
   const r = await M.frameReader(m); const a = pixel(await r.next(.5), 300, 180), b = pixel(await r.next(1.5), 300, 180), c = pixel(await r.next(.2), 300, 180); await r.close(); ok(close(a, [224, 32, 32]) && close(b, [32, 64, 224]) && close(c, a), `${a} / ${b} / ${c}`); return `${m.dur.toFixed(2)} s`;
+});
+await test('losing the graphics chip is survived, and never makes a broken video', async () => {
+  const c = document.createElement('canvas'), r = new Renderer(c), chip = r.gl.getExtension('WEBGL_lose_context'), p = C.newProject('', 640, 360); p.layers.push(C.newLayer('solid', 's', 0, 1, { color: '#e02020' })); r.resize(64, 36);
+  const draw = () => r.render(p, .2, M.sources(p, .1, () => null)); ok(draw() && close(pixel(c, 30, 18), [224, 32, 32]), 'before'); const back = new Promise(y => r.onrestore = y); chip.loseContext(); ok(draw() === false, 'drew without graphics'); await wait(50); chip.restoreContext(); await back; r.resize(64, 36); ok(draw() && close(pixel(c, 30, 18), [224, 32, 32]), 'after ' + pixel(c, 30, 18)); r.destroy();
+  const x = new Renderer(document.createElement('canvas')); setTimeout(() => x.destroy(), 0); let e = null; const long = C.clone(p); long.layers[0].dur = 20; await M.exportVideo(long, { height: 360, fps: 30, quality: .2 }, x, () => {}, () => false).catch(v => { e = v; }); ok(/graphics memory/.test(e?.message), 'export said ' + e?.message);
 });
 await test('reverse, speed curve and cuts export correctly', async () => {
   const p = C.newProject('Rev', 640, 360), l = C.newLayer('video', 'v', 0, 2, { media: keep.clip.id }); p.layers.push(l); C.reverse(l); const b = C.split(p, l, 1.2); ok(b, 'split failed'); b.props.speed = { k: [{ t: 0, v: -1, e: 'hold' }, { t: .8, v: -1 }] };
@@ -100,7 +106,7 @@ if (!quick) {
     const m = await M.importFile(await exportNow(p)), l = C.newLayer('video', 'v', 0, m.dur, { media: m.id }), cuts = await AI.sceneCuts(l, m, () => {}, no); ok(cuts.length === 1 && Math.abs(cuts[0] - 1) < .15, 'cuts ' + cuts);
     l.dur = .9; const pts = await AI.followFace(l, m, () => {}, no); if (man) ok(pts.length > 5 && pts.at(-1)[1] - pts[0][1] > .12, JSON.stringify(pts)); return `cut at ${cuts[0].toFixed(2)} s, ${pts.length} face points`;
   });
-  await test('AI: upscale', async () => { const c = M.makeCanvas(120, 80); c.getContext('2d').drawImage(picture(), 0, 0, 480, 640, 0, 0, 120, 80); const m = await AI.upscale(await M.addImage(c, 'tiny'), () => {}); ok(m.w === 480 && m.h === 320, `${m.w}x${m.h}`); ok(close(pixel(m.canvas, 20, 20), pixel(c, 5, 5), 30), 'colors changed'); });
+  await test('AI: upscale', async () => { const c = M.makeCanvas(120, 80); c.getContext('2d').drawImage(picture(), 0, 0, 480, 640, 0, 0, 120, 80); const m = await AI.upscale(await M.addImage(c, 'tiny'), () => {}); ok(m.w === 480 && m.h === 320, `${m.w}x${m.h}`); const a = pixel(m.canvas, 20, 20), b = pixel(c, 5, 5), again = pixel((await M.db.get('media', m.id)).blob ? await createImageBitmap((await M.db.get('media', m.id)).blob) : m.canvas, 20, 20); ok(close(a, b, 30), `colors changed: ${b} became ${a}, saved file ${again}`); });
   await test('AI: colorize', async () => { const c = M.makeCanvas(480, 640), g = c.getContext('2d'); g.drawImage(picture(), 0, 0); const d = g.getImageData(0, 0, 480, 640); for (let i = 0; i < d.data.length; i += 4) d.data[i] = d.data[i + 1] = d.data[i + 2] = d.data[i] * .3 + d.data[i + 1] * .59 + d.data[i + 2] * .11; g.putImageData(d, 0, 0); const m = await AI.colorize(await M.addImage(c, 'gray')), px = pixel(m.canvas, 240, 230); ok(Math.max(...px.slice(0, 3)) - Math.min(...px.slice(0, 3)) > 6, 'still gray ' + px); return 'face ' + px.slice(0, 3); });
   await test('AI: captions', async () => { let snd; const f = await fetch('speech.wav').catch(() => null); if (f?.ok) { const m = await M.importFile(new File([await f.blob()], 'speech.wav', { type: 'audio/wav' })), p = C.newProject('', 9, 9); p.layers.push(C.newLayer('audio', 's', 0, m.dur, { media: m.id })); snd = M.mix(p, 0, m.dur); } else snd = [0, 1].map(() => Float32Array.from({ length: 44100 * 2 }, (_, i) => Math.sin(i / 20) * .3)); const r = await AI.captions(snd, 'en', () => {}); if (f?.ok) ok(/editor/i.test(r.map(x => x.text).join(' ')), JSON.stringify(r)); return JSON.stringify(r).slice(0, 300); });
   AI.stop();

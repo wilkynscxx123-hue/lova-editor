@@ -4,3 +4,4 @@ build/
 # Only used by the self-test, never shipped
 www/speech.wav
 www/person.jpg
+*.ipa

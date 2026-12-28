@@ -85,6 +85,8 @@ export async function load(id) {
   media.set(id, m);
   return m;
 }
+// Pictures can go blank when the device takes graphics memory back, so read them again from storage.
+export const reloadPictures = () => Promise.all([...media.values()].filter(m => m.kind === 'image').map(async m => { m.canvas = await imageCanvas(m.blob, 4096); }));
 export async function loadMatte(id) { if (!mattes.has(id)) { const x = await db.get('mattes', id); if (x) mattes.set(id, x); } return mattes.get(id); }
 export async function importFile(file, name = file.name || 'Clip', max) {
   const head = file.type.split('/')[0], ext = (file.name || '').split('.').pop().toLowerCase();
@@ -349,7 +351,7 @@ export async function exportVideo(p, { height, fps, quality }, renderer, onProgr
         const el = await readers.get(l.id).next(sourceTime(l, t - l.start));
         if (el) pics.set(l.id, { el, version: 'x' + i });
       }
-      renderer.render(p, t, sources(p, k, l => pics.get(l.id)));
+      if (!renderer.render(p, t, sources(p, k, l => pics.get(l.id)))) throw new Error('The device needed its graphics memory for something else, so the export stopped. Close other apps and try again, or pick a smaller size.');
       if (as && heard <= t + 1 && heard < total) { const d = Math.min(1, total - heard); await as.add(toBuffer(offline, mix(p, heard, d))); heard += d; }
       await vs.add(t, 1 / fps);
       onProgress((i + 1) / frames);
