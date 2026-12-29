@@ -70,6 +70,10 @@ await test('reverse, speed curve and cuts export correctly', async () => {
 await test('playback runs and shows the picture', async () => {
   const l = U.newMediaLayer(keep.clip, 0); P().layers = [l]; U.S.t = 0; U.commit(); await wait(900); U.play(); await wait(900); const t = U.S.t, c = U.getRenderer().canvas, px = pixel(c, c.width / 2, c.height / 2); ok(U.S.playing, 'stopped early'); await wait(1700); ok(!U.S.playing, 'did not stop at the end'); ok(t > .4 && t < 1.4, 'clock at ' + t); ok(close(px, [224, 32, 32], 60) || close(px, [32, 64, 224], 60), 'picture ' + px); return `clock ${t.toFixed(2)} s`;
 });
+await test('jumping in a video always shows the right frame', async () => {
+  const keepP = U.S.root; for (let i = 0; i < 8; i++) { await U.openProject(C.newProject('Seek', 720, 1280)); U.addLayer(U.newMediaLayer(keep.clip, 0)); for (const [t, want] of [[1.3, [32, 64, 224]], [.3, [224, 32, 32]]]) { U.seek(t); const c = U.getRenderer().canvas; let px; for (let n = 0; n < 30 && !(px && close(px, want, 60)); n++) { await wait(100); px = pixel(c, c.width / 2, c.height / 2); } ok(close(px, want, 60), `try ${i}, ${t} s: ${px}`); } }
+  await U.openProject(keepP);
+});
 await test('cut frames, masks, mattes, links and camera draw', async () => {
   const p = P(), a = U.addShape('ellipse'), v = p.layers.at(-1), n = U.addLayer(C.newLayer('null', 'Null 1', 0, 3)), cam = U.addLayer(C.newLayer('camera', 'Cam', 0, 3)); a.parent = n.id; n.props.x = 100; cam.props.ry = 12;
   p.layers = [cam, n, a, v]; v.matteBy = 'alpha'; v.masks = [C.newMask('rect', 300, 200), C.newMask('path', 9, 9, { pts: [[0, 0], [100, 0], [50, 90]], mode: 'sub' }), C.newMask('ellipse', 80, 80, { mode: 'intersect', invert: true })]; v.pins = [{ u: .2, v: .5, dx: 0, dy: 0 }, { u: .8, v: .5, dx: 60, dy: -30 }]; a.start = n.start = 0; U.seek(.5); U.commit(); await wait(400); ok(!U.getRenderer().gl.getError(), 'graphics error');

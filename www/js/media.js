@@ -197,7 +197,10 @@ export class Preview {
         if (this.tick - old.used > 1) { dropVideo(old.v); this.videos.delete(id); }
       }
       this.videos.set(l.id, e = { v: makeVideo(m.blob), media: m.id, version: 0 });
-      ['loadeddata', 'seeked'].forEach(n => e.v.addEventListener(n, () => { e.version++; this.redraw(); }));
+      const fresh = () => { e.version++; this.redraw(); };
+      ['loadeddata', 'seeked'].forEach(n => e.v.addEventListener(n, fresh));
+      const shown = () => { if (e.v.paused) fresh(); if (this.videos.get(l.id) === e) e.v.requestVideoFrameCallback(shown); }; // "seeked" can come before the new picture is ready
+      e.v.requestVideoFrameCallback?.(shown);
     }
     e.used = this.tick;
     return e;

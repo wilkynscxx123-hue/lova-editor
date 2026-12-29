@@ -489,6 +489,7 @@ export async function askSize(w = 1080, ht = 1920) {
 const TRASH_DAYS = 30;
 const start = (n, w, ht) => openProject({ ...C.newProject('Project ' + n, w, ht, prefs.fps), bg: prefs.bg });
 async function goHome() {
+  if (S.busy) return; // an export still needs the loaded media
   pause(); if (S.p) await save();
   stopAI(); preview?.clear(); media.clear(); mattes.clear(); S.p = S.root = null; S.path = []; S.sel = S.panel = S.mode = null;
   $('editor').hidden = true; $('home').hidden = false;
