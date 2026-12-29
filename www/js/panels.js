@@ -1,12 +1,15 @@
 // Every tool panel, plus the actions the assistant can call.
 import * as C from './core.js';
-import { S, h, icon, iconButton, sel, local, commit, openPanel, renderPanel, draw, refreshers, toast, safe, task, pick, addFiles, addLayer, addText, addShape, splitAt, remove, duplicate, setSize, seek, sizeOf, select, travel, getRenderer, dropPreview, layoutStage, refreshAll, RATIOS, setProp, askSize, promptText } from './ui.js';
-import { prefs, savePrefs, importFont, THEMES, LAYOUTS } from './prefs.js';
+import { S, h, icon, iconButton, sel, local, commit, openPanel, renderPanel, draw, refreshers, toast, safe, task, pick, addFiles, addLayer, addText, addShape, splitAt, remove, duplicate, setSize, seek, sizeOf, select, travel, getRenderer, dropPreview, layoutStage, refreshAll, RATIOS, setProp, askSize, promptText, dialog, openGroup } from './ui.js';
+import { DABS, newCloth } from './warp.js';
+import { BOX_STYLES, BOX_LABELS } from './text.js';
+import { LANGS } from './lang.js';
+import { prefs, savePrefs, importFont, THEMES, LAYOUTS, themeOf } from './prefs.js';
 import { makeBackup } from './backup.js';
 import { EFFECTS, CATEGORIES, PRESETS, PROP_FACTOR, newFx, isColor } from './effects.js';
 import { BLENDS, MATTES, Renderer } from './gl.js';
 import { FONTS, TEXT_ANIMS, TEXT_LOOPS, SHAPES, newText } from './text.js';
-import { media, load, loadMatte, frameReader, importFile, makeCanvas, mix, exportVideo, saveFile, RATE, hasSound } from './media.js';
+import { media, load, loadMatte, frameReader, importFile, makeCanvas, mix, exportVideo, saveFile, store, idsOf, RATE, hasSound } from './media.js';
 import * as AI from './ai.js';
 import { PointTracker, toGray, beats } from './track.js';
 import { steps, parse, EXAMPLES } from './assistant.js';
@@ -43,7 +46,7 @@ function colorRow(label, get, set) {
 }
 const plain = (l, o, name, spec) => control(l, o, name, spec);
 // Finds [object, property] again from a path, because undo replaces every layer object.
-const resolve = (l, [kind, a, b]) => kind === 'props' ? [l.props, a] : kind === 'fx' ? [l.fx.find(f => f.id === a)?.p, b] : [l.masks[a]?.p, b];
+const resolve = (l, [kind, a, b]) => kind === 'props' ? [l.props, a] : kind === 'fx' ? [l.fx.find(f => f.id === a)?.p, b] : kind === 'pin' ? [l.pins[a], b] : kind === 'warp' ? [l.warp?.p, b] : [l.masks[a]?.p, b];
 
 // ---------- Tools ----------
 const addMedia = () => pick('image/*,video/*', true).then(addFiles);
@@ -54,31 +57,36 @@ const addSound = () => pick('audio/*,video/*', true).then(async files => {
 const spanning = (type, name, extra) => C.newLayer(type, name, 0, Math.max(3, C.duration(S.p)), extra);
 function toggleMarker() {
   const i = S.p.markers.findIndex(m => Math.abs(m - S.t) < .05);
-  if (i >= 0) S.p.markers.splice(i, 1); else S.p.markers.push(S.t);
+  if (i < 0) S.p.markers.push(S.t);
+  else { const [m] = S.p.markers.splice(i, 1), next = S.p.markers.filter(x => x > m).sort((a, b) => a - b)[0]; if (next !== undefined) seek(next); } // on to the next one, so many can be removed in a row
   commit();
 }
+const rowsTool = () => ['rows', S.rows ? 'Hide rows' : 'Key rows', () => { S.rows = S.rows ? 0 : sel() ? 1 : 2; refreshAll(); }];
+const lockTool = l => ['lock', l.locked ? 'Unlock' : 'Lock', () => { l.locked = !l.locked; if (!l.locked) delete l.locked; S.panel = null; commit(); }];
+const eyeTool = l => ['eye', l.hidden ? 'Show' : 'Hide', () => { l.hidden = !l.hidden; commit(); }];
 export function tools(l) {
+  if (l?.locked) return [lockTool(l), eyeTool(l)];
   if (!l) return [
     ['media', 'Media', addMedia], ['sound', 'Sound', addSound], ['text', 'Text', () => addText('Your text')], ['shape', 'Shape', () => openPanel('shapes')], ['chat', 'Assistant', () => openPanel('assistant')],
     ['caption', 'Captions', () => openPanel('captions')], ['beat', 'Beats', () => openPanel('beats')], ['adjust', 'Adjust', () => addLayer(spanning('adjust', 'Adjustment'), 'fx')], ['solid', 'Solid', () => addLayer(C.newLayer('solid', 'Solid', S.t, 4, { color: '#2c7a74' }), 'solid')],
-    ['camera', 'Camera', () => addLayer(spanning('camera', '3D camera'), 'camera')], ['link', 'Null', () => addLayer(spanning('null', 'Null ' + (S.p.layers.filter(l => l.type === 'null').length + 1)), 'transform')], S.clip && ['paste', 'Paste', pasteLayer], ['marker', 'Marker', toggleMarker], ['look', 'Look', () => openPanel('look')], ['gear', 'Project', () => openPanel('project')],
+    ['camera', 'Camera', () => addLayer(spanning('camera', '3D camera'), 'camera')], ['link', 'Null', () => addLayer(spanning('null', 'Null ' + (S.p.layers.filter(l => l.type === 'null').length + 1)), 'transform')], ['box', 'Group', () => { S.pickSet = null; openPanel('group'); }], ['box', '3D model', () => pick('.glb,.gltf,.obj').then(addFiles)], S.clip && ['paste', 'Paste', pasteLayer], S.p.layers.some(l => C.tracks(l).length) && rowsTool(), ['marker', 'Marker', toggleMarker], ['look', 'Look', () => openPanel('look')], ['gear', 'Project', () => openPanel('project')],
   ].filter(Boolean);
-  const v = C.VISUAL(l), pic = l.type === 'video' || l.type === 'image', edit = { text: ['edit', 'Edit', () => openPanel('text')], shape: ['edit', 'Edit', () => openPanel('shape')], solid: ['edit', 'Color', () => openPanel('solid')], camera: ['camera', 'Camera', () => openPanel('camera')] }[l.type];
+  const v = C.VISUAL(l), pic = (l.type === 'video' || l.type === 'image') && !l.baked && !media.get(l.media)?.gif, flows = C.TIMED(l) || l.comp || media.get(l.media)?.gif, edit = l.comp ? ['box', 'Open', () => openGroup(l)] : { model: ['edit', 'Look', () => openPanel('model')], boxes: ['edit', 'Edit', () => openPanel('boxes')], text: ['edit', 'Edit', () => openPanel('text')], shape: ['edit', 'Edit', () => openPanel('shape')], solid: ['edit', 'Color', () => openPanel('solid')], camera: ['camera', 'Camera', () => openPanel('camera')] }[l.type];
   return [
-    edit, l.type === 'text' && ['spark', 'Animate', () => openPanel('textanim')],
+    edit, l.comp && ['split', 'Ungroup', () => { const lost = l.fx.length || l.masks.length; C.ungroup(S.p, l); S.sel = null; commit(); if (lost) toast('The effects and masks of the group itself are gone. Undo brings them back.'); }], l.baked && ['undo', 'Go back', () => unbake(l)], l.type === 'text' && ['spark', 'Animate', () => openPanel('textanim')],
     ['split', 'Split', () => { if (splitAt(l, S.t)) commit(); else toast('Move the playhead inside the clip to split it.'); }],
     pic && ['person', 'Body parts', () => openPanel('parts')], C.MOVABLE(l) && ['move', 'Transform', () => openPanel('transform')], v && ['fx', 'Effects', () => openPanel('fx')], v && ['preset', 'Presets', () => openPanel('presets')],
-    C.TIMED(l) && ['speed', 'Speed', () => openPanel('speed')], C.TIMED(l) && media.get(l.media)?.hasAudio && ['volume', 'Volume', () => openPanel('volume')],
-    pic && ['spark', 'AI', () => openPanel('ai')], v && ['mask', 'Mask', () => openPanel('masks')], v && ['blend', 'Blend', () => openPanel('blend')], C.MOVABLE(l) && ['link', 'Link', () => openPanel('link')], C.keyTimes(l).length > 1 && ['stretch', 'Keys', () => openPanel('keys')],
-    v && l.type !== 'adjust' && ['puppet', 'Puppet', () => { openPanel('puppet'); S.mode = { type: 'puppet' }; draw(); }], l.type === 'video' && ['track', 'Track', () => { openPanel('track'); S.mode = { type: 'track' }; draw(); }],
+    flows && ['speed', 'Speed', () => openPanel('speed')], (l.comp || C.TIMED(l) && media.get(l.media)?.hasAudio) && ['volume', 'Volume', () => openPanel('volume')],
+    pic && ['spark', 'AI', () => openPanel('ai')], v && l.type !== 'model' && ['mask', 'Mask', () => openPanel('masks')], v && ['blend', 'Blend', () => openPanel('blend')], C.MOVABLE(l) && ['link', 'Link', () => openPanel('link')], C.keyTimes(l).length > 1 && ['stretch', 'Keys', () => openPanel('keys')],
+    ...(v && l.type !== 'adjust' && l.type !== 'model' ? [['puppet', 'Puppet', () => { openPanel('puppet'); S.mode = { type: 'puppet' }; draw(); }], ['bend', 'Liquify', () => openPanel('liquify')], ['bend', 'Cloth', () => openPanel('cloth')]] : []), l.type === 'video' && !l.baked && ['track', 'Track', () => { openPanel('track'); S.mode = { type: 'track' }; draw(); }],
+    C.tracks(l).length > 0 && rowsTool(), ['box', 'Group', () => { S.pickSet = null; openPanel('group'); }], v && l.type !== 'adjust' && !l.baked && ['film', 'Pre-render', () => bake(l)], v && ['adjust', 'Adjust above', () => addLayer(C.newLayer('adjust', 'Adjustment', l.start, l.dur), 'fx', l)], C.MOVABLE(l) && ['link', 'New null', () => { const n = C.newLayer('null', 'Null ' + (S.p.layers.filter(l => l.type === 'null').length + 1), l.start, l.dur); if (l.parent) n.parent = l.parent; l.parent = n.id; addLayer(n, 'transform', l); }],
     ['copy', 'Duplicate', () => duplicate(l)], ['paste', 'Copy', () => { S.clip = C.clone(l); toast('Copied. Paste it here or in another project.'); }], ['up', 'Forward', () => { C.moveRow(S.p, l, -1); commit(); }], ['down', 'Backward', () => { C.moveRow(S.p, l, 1); commit(); }],
-    ['eye', l.hidden ? 'Show' : 'Hide', () => { l.hidden = !l.hidden; commit(); }], (pic || l.type === 'audio') && ['replace', 'Replace', () => replace(l)], ['trash', 'Delete', () => remove(l)],
+    eyeTool(l), lockTool(l), ((l.type === 'video' || l.type === 'image') && !l.baked || l.type === 'audio') && ['replace', 'Replace', () => replace(l)], ['trash', 'Delete', () => remove(l)],
   ].filter(Boolean);
 }
 async function pasteLayer() {
-  const l = C.clone(S.clip); l.id = C.uid(); l.start = S.t; delete l.parent; delete l.group;
-  if (l.media && !await load(l.media)) throw new Error('The media of that layer is no longer on this device.');
-  if (l.cutout) await loadMatte(l.cutout);
+  const l = C.renew(C.clone(S.clip)); l.start = S.t; delete l.parent; delete l.group; delete l.locked; l.fx.forEach(f => delete f.map);
+  await loadAll(l);
   addLayer(l);
 }
 async function replace(l) {
@@ -89,6 +97,25 @@ async function replace(l) {
   if (l.type === 'audio' ? !m.audio : m.kind === 'audio') throw new Error('That file does not fit this layer.');
   if (l.type !== 'audio') { const old = media.get(l.media), k = old ? Math.min(old.w / m.w, old.h / m.h) : 1; scaleBy(l, k); l.type = m.kind; }
   Object.assign(l, { media: m.id, name: m.name, srcIn: 0, cutout: false, cutFlip: false }); delete l.track; l.dur = Math.min(l.dur, Math.max(.1, C.maxDur(l, m.dur))); commit();
+}
+async function loadAll(l) {
+  for (const x of C.everyLayer({ layers: [l] })) { if (x.media && !await load(x.media)) throw new Error('The media of that layer is no longer on this device.'); for (const id of [x.cutout, x.tint]) if (id) await loadMatte(id); }
+}
+// Turns a heavy layer into one finished video with transparency. The original stays inside, so it can always go back.
+async function bake(l) {
+  if (S.p.layers.some(x => x.parent === l.id)) throw new Error('Other layers move together with this one. Put them in a group first, then pre-render the group.');
+  if (l.matteBy || l.fx.some(f => f.map)) throw new Error('Put this layer and its stencil in a group first, then pre-render the group.');
+  const p = C.clone(S.p), k = Math.min(1, 1920 / p.h, 3840 / p.w);
+  p.layers.forEach(x => { x.start -= l.start; if (x.id === l.id) Object.assign(x, { blend: 'normal', hidden: false }); else if (C.VISUAL(x) || x.type === 'audio') x.hidden = true; });
+  const file = await renderFile('Pre-rendering', p, { height: Math.min(p.w, p.h) * k, fps: p.fps, quality: .2, dur: l.dur, packed: true });
+  if (!file) return;
+  const m = await importFile(file, l.name); Object.assign(m, { packed: true, h: m.h / 2, thumb: '' }); await store(m);
+  const b = C.newLayer('video', l.name, l.start, Math.min(l.dur, m.dur), { media: m.id, baked: C.clone(l), blend: l.blend, flat: true, ...(l.group ? { group: l.group } : {}) });
+  b.id = l.id; b.props.scale = S.p.w / m.w * 100; S.p.layers[S.p.layers.indexOf(l)] = b; S.panel = null; commit(); toast('Pre-rendered. It plays smoothly now, and Go back brings the original layer back.');
+}
+async function unbake(l) {
+  const o = C.clone(l.baked); await loadAll(o);
+  o.id = l.id; o.start = Math.max(0, l.start - l.srcIn); S.p.layers[S.p.layers.indexOf(l)] = o; S.panel = null; commit();
 }
 const scaleBy = (l, k) => { const s = l.props.scale; if (C.isAnim(s)) s.k.forEach(x => x.v *= k); else l.props.scale = s * k; };
 const fit = (l, fill) => { const [w, ht] = sizeOf(l); setProp(l, 'scale', Math.round((fill ? Math.max : Math.min)(S.p.w / w, S.p.h / ht) * 1000) / 10); setProp(l, 'x', 0); setProp(l, 'y', 0); };
@@ -122,13 +149,35 @@ function fxCard(l, f) {
   if (!e) return null;
   return h('div.fx', {}, h('header', {}, h('b', {}, e.name),
     i > 0 && iconButton('up', 'Move up', () => { l.fx.splice(i - 1, 0, ...l.fx.splice(i, 1)); commit(); }), iconButton('eye', f.on ? 'Turn off' : 'Turn on', () => { f.on = !f.on; commit(); }, { style: f.on ? '' : 'opacity:.35', 'aria-pressed': String(f.on) }), iconButton('trash', `Remove ${e.name}`, () => { l.fx.splice(i, 1); commit(); })),
+    e.map && h('p.note', { style: 'margin:4px 0 6px' }, 'Which layer steers it'), e.map && chips([['', 'This layer'], ...S.p.layers.filter(x => x !== l && C.VISUAL(x) && x.type !== 'adjust').map(x => [x.id, x.name])], f.map || '', v => { if (v) f.map = v; else delete f.map; commit(); }, true),
     ...Object.entries(e.p).map(([n, d]) => isColor(d) ? colorRow(d[0], () => C.at(f.p[n], local(l)), v => C.setAt(f.p, n, local(l), v)) : control(l, f.p, n, [d[0], d[1], d[2], d[2] - d[1] > 20 ? 1 : .01, d[3]], { path: ['fx', f.id, n] })));
 }
+
+// Presets from a file are rebuilt from known effects and plain numbers, so a damaged file cannot break a project.
+const okValue = (v, like) => typeof like === 'string' ? /^#[0-9a-f]{6}$/i.test(v) : Number.isFinite(v);
+function cleanValue(v, like) {
+  if (okValue(v, like)) return v;
+  if (!Array.isArray(v?.k) || !v.k.length || v.k.length > 5000) return like;
+  const k = v.k.filter(q => Number.isFinite(q?.t) && okValue(q.v, like)).map(q => ({ t: q.t, v: q.v, e: q.e === 'hold' || Array.isArray(q.e) && q.e.length === 4 && q.e.every(Number.isFinite) ? q.e : C.EASES.Smooth })).sort((a, b) => a.t - b.t);
+  return k.length ? { k } : like;
+}
+export function readPresets(text) {
+  let d; try { d = JSON.parse(text); } catch {}
+  const list = d?.lova === 'presets' && Array.isArray(d.list) ? d.list.slice(0, 200).flatMap(({ name, look } = {}) => {
+    if (!look || !Number.isFinite(look.dur) || look.dur <= 0) return [];
+    const fx = (Array.isArray(look.fx) ? look.fx : []).filter(f => Object.hasOwn(EFFECTS, f?.type)).map(f => { const n = newFx(f.type); for (const k in n.p) n.p[k] = cleanValue(f.p?.[k], n.p[k]); n.on = f.on !== false; return n; });
+    const props = Object.fromEntries(Object.keys(C.PROPS).filter(n => n !== 'speed' && look.props?.[n]?.k).map(n => [n, cleanValue(look.props[n], C.PROPS[n][4])]).filter(([, v]) => C.isAnim(v)));
+    return [{ id: C.uid(), name: String(name || 'Preset').slice(0, 80), look: { fx, props, blend: BLENDS.includes(look.blend) ? look.blend : 'normal', dur: look.dur } }];
+  }) : [];
+  if (!list.length) throw new Error('No Lova presets were found in that file.');
+  return list;
+}
+const sharePresets = (list, name) => saveFile(new File([JSON.stringify({ lova: 'presets', v: 1, list: list.map(({ name, look }) => ({ name, look })) })], (name.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'Presets') + '.lovapresets', { type: 'application/json' }));
 
 // ---------- Curve editor ----------
 function curvePanel(l, { path, from }) {
   const [o, name] = resolve(l, path), p = o?.[name];
-  if (!C.isAnim(p)) return { title: 'Speed curve', back: () => openPanel(from.name, from.arg), body: note('Add at least two keyframes with the diamond button to shape the motion between them.') };
+  if (!C.isAnim(p)) return { title: 'Speed curve', back: () => openPanel(from?.name, from?.arg), body: note('Add at least two keyframes with the diamond button to shape the motion between them.') };
   const t = local(l), i = Math.max(0, Math.min(p.k.length - 2, p.k.findLastIndex(k => k.t <= t + 1e-4))), k = p.k[i], two = p.k.length > 1;
   const NS = 'http://www.w3.org/2000/svg', el = (n, a) => { const e = document.createElementNS(NS, n); for (const q in a) e.setAttribute(q, a[q]); return e; };
   const svg = el('svg', { viewBox: '-14 -44 128 188', role: 'img', 'aria-label': 'Curve between two keyframes' }); svg.style.aspectRatio = '128/188'; svg.style.maxHeight = '250px';
@@ -147,7 +196,7 @@ function curvePanel(l, { path, from }) {
   svg.onpointerup = svg.onpointercancel = () => { if (drag >= 0) { drag = -1; commit(); } };
   show();
   return {
-    title: 'Speed curve', back: () => openPanel(from.name, from.arg),
+    title: 'Speed curve', back: () => openPanel(from?.name, from?.arg),
     body: two ? h('div.curve', {}, svg, stack(note(`Between keyframes ${i + 1} and ${i + 2} of ${p.k.length}. Move the playhead to shape another part.`),
       h('div.chips', {}, Object.entries(C.EASES).map(([n, e]) => h('button' + (JSON.stringify(e) === JSON.stringify(k.e) ? '.on' : ''), { onclick: () => { k.e = e; commit(); } }, n))),
       btn('Use for all keyframes', () => { p.k.forEach(x => x.e = C.clone(k.e || C.EASES.Smooth)); commit(); }))) : note('Add a second keyframe, then shape the motion between them here.'),
@@ -240,6 +289,17 @@ async function aiPicture(l, title, fn) {
   const old = media.get(l.media), m = await task(title, 'Keep the app open.', p => fn(old, p));
   if (!m) return false;
   l.cutout = false; scaleBy(l, old.w / m.w); l.media = m.id; commit(); return true;
+}
+async function movingAreas(l, amount = .5) {
+  const m = media.get(l.media), data = await task('Finding movement', 'Watching the clip.', (p, off) => AI.findMovement(l, m, amount, p, off));
+  if (!data) return;
+  if (!data.some(d => d[1].length)) throw new Error('Nothing seems to move in this clip.');
+  const b = C.newLayer('boxes', 'Moving areas', l.start, l.dur, { parent: l.id, boxes: { data, w: m.w, h: m.h, color: '#ffc24b', style: 'corners', label: 'number', links: false, line: Math.max(2, Math.round(Math.max(m.w, m.h) / 400)) } });
+  addLayer(b, 'boxes', l);
+}
+async function colorVideo(l) {
+  const id = await task('Colorizing video', 'Keep the app open. This is slow, about five seconds of work for each second of video.', (p, off) => AI.colorizeVideo(l, media.get(l.media), p, off));
+  if (id) { l.tint = id; commit(); }
 }
 async function makeCaptions(language) {
   if (!hasSound(S.p)) throw new Error('Add a video or sound with speech first.');
@@ -363,11 +423,11 @@ function ramp(l) { const d = l.dur; l.props.speed = { k: [[0, 2], [.35, 2], [.45
 let cat = { fx: 'Blur', presets: 'Looks' }, out = { height: 1080, fps: 0, quality: .1 }, lang = 'en';
 const P = {
   transform: l => ({ title: 'Transform', body: [bar(btn('Fit', () => { fit(l); commit(); }), btn('Fill', () => { fit(l, true); commit(); }), btn('Reset', () => { for (const n of ['x', 'y', 'z', 'rot', 'rx', 'ry', 'ax', 'ay']) l.props[n] = 0; l.props.opacity = 100; fit(l); commit(); })),
-    ...props(l, ['x', 'y', 'scale', 'rot', ...(l.type === 'null' ? [] : ['opacity']), 'z', 'rx', 'ry', 'ax', 'ay']), l.type !== 'null' && plain(l, l, 'depth', ['3D thickness', 0, 300, 1, 0]), S.p.layers.some(x => x.type === 'camera') && chips([[false, 'Moves with camera'], [true, 'Ignores camera']], !!l.flat, v => { l.flat = v; commit(); })] }),
+    ...props(l, ['x', 'y', 'scale', 'rot', ...(l.type === 'null' ? [] : ['opacity']), 'z', 'rx', 'ry', 'ax', 'ay']), l.type !== 'null' && l.type !== 'model' && plain(l, l, 'depth', ['3D thickness', 0, 300, 1, 0]), plain(l, l, 'mblur', ['Motion blur', 0, 1, .01, 0]), S.p.layers.some(x => x.type === 'camera') && chips([[false, 'Moves with camera'], [true, 'Ignores camera']], !!l.flat, v => { l.flat = v; commit(); })] }),
   camera: l => ({ title: '3D camera', body: [note('Give layers a different Depth Z in Transform, then animate these for parallax.'), ...props(l, ['x', 'y', 'z', 'rx', 'ry', 'rot', 'scale'])] }),
   speed: l => ({ title: 'Speed', body: [h('div.chips.scroll', {}, [.25, .5, 1, 1.5, 2, 4].map(v => btn(v + '×', () => { l.props.speed = C.at(l.props.speed, 0) || 1; C.setSpeed(l, v, media.get(l.media)?.dur); commit(); }))),
-    control(l, l.props, 'speed', C.PROPS.speed, { path: ['props', 'speed'], set: v => C.setSpeed(l, v, media.get(l.media)?.dur) }), bar(btn('Reverse', () => { C.reverse(l); commit(); }), btn('Speed ramp', () => { ramp(l); commit(); }), btn('Freeze here', () => { const b = splitAt(l, S.t); if (!b) return toast('Move the playhead inside the clip first.'); b.props.speed = 0; b.dur = Math.max(1, b.dur); b.muted = true; commit(); })), h('p.note', { style: 'margin-top:12px' }, 'Tap the diamond in two places to draw a speed curve. Negative speed plays backwards. Sound follows the speed, so its pitch changes too.')] }),
-  volume: l => ({ title: 'Volume', body: [chips([[false, 'Sound on'], [true, 'Muted']], !!l.muted, v => { l.muted = v; commit(); }), ...props(l, ['volume']), ...Object.entries({ echo: 'Echo', bass: 'Bass boost', muffle: 'Muffled', phone: 'Phone voice' }).map(([k, n]) => plain(l, l.afx ||= {}, k, [n, 0, 1, .01, 0])), plain(l, l, 'fadeIn', ['Fade in (s)', 0, 5, .1, 0]), plain(l, l, 'fadeOut', ['Fade out (s)', 0, 5, .1, 0]),
+    control(l, l.props, 'speed', C.PROPS.speed, { path: ['props', 'speed'], set: v => C.setSpeed(l, v, media.get(l.media)?.dur) }), C.TIMED(l) ? chips([[0, 'Pitch follows speed'], [1, 'Keep the pitch']], (l.afx ||= {}).keep || 0, v => { l.afx.keep = v; commit(); }) : null, bar(btn('Reverse', () => { C.reverse(l); commit(); }), btn('Speed ramp', () => { ramp(l); commit(); }), btn('Freeze here', () => { const b = splitAt(l, S.t); if (!b) return toast('Move the playhead inside the clip first.'); b.props.speed = 0; b.dur = Math.max(1, b.dur); b.muted = true; commit(); })), h('p.note', { style: 'margin-top:12px' }, 'Tap the diamond in two places to draw a speed curve. Negative speed plays backwards.')] }),
+  volume: l => ({ title: 'Volume', body: [chips([[false, 'Sound on'], [true, 'Muted']], !!l.muted, v => { l.muted = v; commit(); }), ...props(l, ['volume']), ...(l.comp ? [] : [plain(l, l.afx ||= {}, 'pitch', ['Pitch', -12, 12, 1, 0]), ...Object.entries({ reverb: 'Reverb', echo: 'Echo', bass: 'Bass boost', muffle: 'Muffled', phone: 'Phone voice', wide: 'Wide', robot: 'Robot', tremolo: 'Tremble', crush: 'Old game' }).map(([k, n]) => plain(l, l.afx, k, [n, 0, 1, .01, 0]))]), plain(l, l, 'fadeIn', ['Fade in (s)', 0, 5, .1, 0]), plain(l, l, 'fadeOut', ['Fade out (s)', 0, 5, .1, 0]),
     l.type === 'video' && btn('Separate sound from video', () => { const a = C.clone(l); Object.assign(a, { id: C.uid(), type: 'audio', name: l.name + ' sound', fx: [], masks: [], pins: [] }); delete a.group; l.muted = true; S.p.layers.push(a); commit(); toast('The sound is now its own layer.'); })] }),
   blend: l => ({ title: 'Blend mode', body: l.type === 'adjust' ? note('An adjustment layer changes everything below it. Use its opacity in Effects to soften it.') : [chips(BLENDS, l.blend, v => { l.blend = v; commit(); }), ...props(l, ['opacity'])] }),
   fx: l => ({ title: 'Effects', actions: btn('Add effect', () => openPanel('fxadd'), '.hot'), body: [l.type === 'adjust' && note('Effects here change every layer below.'), l.type === 'adjust' && props(l, ['opacity'])[0], l.fx.length ? l.fx.map(f => fxCard(l, f)) : note('No effects yet. Press Add effect to browse them.')] }),
@@ -380,10 +440,14 @@ const P = {
       chips(['Favorites', ...Object.keys(CATEGORIES)], cat.fx, c => { cat.fx = c; renderPanel(); }, true), box] };
   },
   presets: l => { const cs = [...new Set(PRESETS.map(p => p[1]))]; const save = async () => { const look = C.lookOf(l); if (!look.fx.length && !Object.keys(look.props).length) throw new Error('Add an effect or some keyframes first, then save them as a preset.'); const name = await promptText('Preset name', l.name); if (!name) return; prefs.mine.push({ id: C.uid(), name, look }); await savePrefs(); cat.presets = 'Mine'; renderPanel(); toast('Saved to Mine. It works on any layer, in any project.'); };
-    const mine = () => prefs.mine.length ? stack(...prefs.mine.map(m => bar(btn(m.name, () => { C.applyLookTo(l, m.look); commit(); toast(`Added ${m.name}.`); }), h('button', { style: 'flex:none', 'aria-label': `Delete preset ${m.name}`, onclick: safe(async () => { prefs.mine = prefs.mine.filter(x => x !== m); await savePrefs(); renderPanel(); }) }, icon('trash'))))) : note('Save the effects and keyframes of any layer here, then use them again with one tap.');
-    return { title: 'Presets', actions: [btn('Save', save), l.fx.length > 0 && btn('Clear', () => { l.fx = []; commit(); })], body: [chips(['Mine', ...cs], cat.presets, c => { cat.presets = c; renderPanel(); }, true),
-    cat.presets === 'Mine' ? mine() : picGrid(PRESETS.filter(p => p[1] === cat.presets), (x, p) => { const keep = S.p; try { S.p = { w: 660, h: 450 }; applyPreset(x, p[0]); } finally { S.p = keep; } return p[0].match(/out|close/i) && !p[0].includes('in &') ? 1.85 : .16; }, p => p[0], p => { applyPreset(l, p[0]); commit(); toast(`Added ${p[0]}.`); })] }; },
-  keys: l => ({ title: 'Keyframes', body: [note(`${C.keyTimes(l).length} keyframes on this layer. Stretching keeps the first one in place.`), h('div.chips', {}, [[.5, '2× faster'], [.75, 'A bit faster'], [1.25, 'A bit slower'], [2, '2× slower']].map(([k, n]) => btn(n, () => { C.stretchKeys(l, k); commit(); }))), bar(btn('Play backwards', () => { C.flipKeys(l); commit(); }), btn('Remove all', () => { const t = local(l); C.animated(l).forEach(o => Object.keys(o).forEach(n => { if (C.isAnim(o[n])) o[n] = C.at(o[n], t); })); S.panel = null; commit(); }))] }),
+    const mine = () => prefs.mine.length ? stack(...prefs.mine.map(m => bar(btn(m.name, () => { C.applyLookTo(l, m.look); commit(); toast(`Added ${m.name}.`); }), h('button', { style: 'flex:none', 'aria-label': `Share preset ${m.name}`, onclick: safe(() => sharePresets([m], m.name)) }, icon('export')), h('button', { style: 'flex:none', 'aria-label': `Delete preset ${m.name}`, onclick: safe(async () => { prefs.mine = prefs.mine.filter(x => x !== m); await savePrefs(); renderPanel(); }) }, icon('trash'))))) : note('Save the effects and keyframes of any layer here, then use them again with one tap.');
+    const files = bar(btn('Open preset file', async () => { const [f] = await pick('.lovapresets,application/json'); if (!f) return; const got = readPresets(await f.text()); prefs.mine.push(...got); await savePrefs(); renderPanel(); toast(`Added ${got.length} to Mine.`); }), prefs.mine.length > 1 && btn('Share all', () => sharePresets(prefs.mine, 'My Lova presets')));
+    const grid = h('div'), list = q => PRESETS.filter(p => q ? [p[0], p[1], ...p[2].map(f => EFFECTS[f[0]].name)].join(' ').toLowerCase().includes(q) : p[1] === cat.presets).slice(0, 30); let wait;
+    const show = q => grid.replaceChildren(cat.presets === 'Mine' && !q ? stack(mine(), files) : list(q).length ? cards(list(q)) : note('Nothing here yet.'));
+    const cards = ps => picGrid(ps, (x, p) => { const keep = S.p; try { S.p = { w: 660, h: 450 }; applyPreset(x, p[0]); } finally { S.p = keep; } return p[0].match(/out|close/i) && !p[0].includes('in &') ? 1.85 : .16; }, p => p[0], p => { applyPreset(l, p[0]); commit(); toast(`Added ${p[0]}.`); });
+    show('');
+    return { title: 'Presets', actions: [btn('Save', save), l.fx.length > 0 && btn('Clear', () => { l.fx = []; commit(); })], body: [h('input', { type: 'text', placeholder: `Search ${PRESETS.length} presets`, 'aria-label': 'Search presets', style: 'margin-bottom:12px', oninput: e => { clearTimeout(wait); wait = setTimeout(() => show(e.target.value.trim().toLowerCase()), 200); } }), chips(['Mine', ...cs], cat.presets, c => { cat.presets = c; renderPanel(); }, true), grid] }; },
+  keys: l => ({ title: 'Keyframes', body: [note(`${C.keyTimes(l).length} keyframes on this layer. Stretching keeps the first one in place.`), chips([[0, 'Rows off'], [1, 'Rows for this layer'], [2, 'Rows for all layers']], S.rows, v => { S.rows = v; refreshAll(); }), h('div.chips', {}, [[.5, '2× faster'], [.75, 'A bit faster'], [1.25, 'A bit slower'], [2, '2× slower']].map(([k, n]) => btn(n, () => { C.stretchKeys(l, k); commit(); }))), bar(btn('Play backwards', () => { C.flipKeys(l); commit(); }), btn('Remove all', () => { const t = local(l); C.animated(l).forEach(o => Object.keys(o).forEach(n => { if (C.isAnim(o[n])) o[n] = C.at(o[n], t); })); S.panel = null; commit(); }))] }),
   link: l => { const others = S.p.layers.filter(x => x !== l && C.MOVABLE(x) && C.canParent(S.p, l, x)), i = S.p.layers.indexOf(l), above = S.p.layers[i - 1]; return { title: 'Link', body: [h('h3.note', {}, 'Moves together with'), chips([['', 'Nothing'], ...others.map(o => [o.id, o.name])], l.parent || '', id => { if (id) l.parent = id; else delete l.parent; commit(); }), C.VISUAL(l) && h('h3.note', {}, 'Shape from the layer above'), C.VISUAL(l) && (above && C.VISUAL(above) && above.type !== 'adjust' || l.matteBy ? chips([['', 'Off'], ...MATTES], l.matteBy || '', v => { if (v) l.matteBy = v; else delete l.matteBy; commit(); }) : note('Put a text, shape or picture directly above this layer to use it as a stencil.'))] }; },
   parts: l => {
     const m = media.get(l.media), still = l.type === 'image', st = part[l.id] ||= { mode: still ? 'full' : 'fast', found: null, on: [] };
@@ -394,8 +458,17 @@ const P = {
         h('div.grid', { style: 'grid-template-columns:1fr 1fr' }, ...[['keep', 'Keep only these'], ['hide', 'Hide these'], ['copy', 'Copy to new layer']].map(([k, n]) => h('button', { disabled: !st.on.length, onclick: safe(() => useParts(l, st.mode, st.on, k)) }, n)), btn('Separate every part', () => useParts(l, st.mode, st.found, 'each'), '.hot'))),
       l.cutout && h('div', { style: 'margin-top:14px' }, btn('Show the whole picture again', () => { l.cutout = false; l.cutFlip = false; commit(); })), !still && h('p.note', { style: 'margin-top:12px' }, 'On video this separates hair, face, body skin, clothes and accessories. Arms, legs and single clothes work on pictures.')] };
   },
-  look: () => ({ title: 'Look & layout', body: [h('h3.note', {}, 'Theme'), h('div.grid', {}, Object.entries(THEMES).map(([n, c]) => h('button.theme' + (n === prefs.theme ? '.on' : ''), { 'aria-pressed': String(n === prefs.theme), onclick: safe(async () => { prefs.theme = n; await savePrefs(); dispatchEvent(new Event('lovalook')); renderPanel(); }) }, h('i', {}, [0, 2, 6, 7].map(i => h('b', { style: { background: c[i] } }))), n))), h('h3.note', { style: 'margin-top:14px' }, 'Layout'), chips(Object.entries(LAYOUTS), prefs.layout, async v => { prefs.layout = v; await savePrefs(); dispatchEvent(new Event('lovalook')); renderPanel(); }), h('h3.note', {}, 'Preview quality'), chips([[1, 'Full'], [.5, 'Half'], [.25, 'Quarter']], prefs.quality, async v => { prefs.quality = v; await savePrefs(); layoutStage(); renderPanel(); }), note('Lower it if playback stutters. Exports always use full quality.')] }),
+  look: () => ({ title: 'Look & layout', body: [h('h3.note', {}, 'Theme'), h('div.grid', {}, [...Object.entries(THEMES), ...(prefs.own ? [['Mine', themeOf('Mine')]] : [])].map(([n, c]) => h('button.theme' + (n === prefs.theme ? '.on' : ''), { 'aria-pressed': String(n === prefs.theme), onclick: safe(async () => { prefs.theme = n; await savePrefs(); dispatchEvent(new Event('lovalook')); renderPanel(); }) }, h('i', {}, [0, 2, 6, 7].map(i => h('b', { style: { background: c[i] } }))), n))), ownTheme(), h('h3.note', { style: 'margin-top:14px' }, 'Language'), chips([['', 'Automatic'], ...LANGS], prefs.lang, async v => { prefs.lang = v; await savePrefs(); dispatchEvent(new Event('lovalook')); refreshAll(); }, true), h('h3.note', {}, 'When trimming the start'), chips([[false, 'Keyframes stay in time'], [true, 'Keyframes move along']], prefs.stay, async v => { prefs.stay = v; await savePrefs(); renderPanel(); }), h('h3.note', { style: 'margin-top:14px' }, 'Layout'), chips(Object.entries(LAYOUTS), prefs.layout, async v => { prefs.layout = v; await savePrefs(); dispatchEvent(new Event('lovalook')); renderPanel(); }), h('h3.note', {}, 'Preview quality'), chips([[0, 'Auto'], [1, 'Full'], [.5, 'Half'], [.25, 'Quarter']], prefs.quality, async v => { prefs.quality = v; S.auto = 1; await savePrefs(); layoutStage(); renderPanel(); }), note('Lower it if playback stutters. Exports always use full quality.')] }),
   curve: curvePanel,
+  group: l => { const on = S.pickSet ||= new Set(l ? [l.id] : []); [...on].forEach(id => S.p.layers.some(x => x.id === id) || on.delete(id)); return { title: 'Group', body: [note('Choose the layers to put together. A group moves, fades and gets effects as one, and you can open it to edit inside.'), h('div.chips', {}, S.p.layers.map(x => h('button' + (on.has(x.id) ? '.on' : ''), { 'aria-pressed': String(on.has(x.id)), onclick: () => { on.delete(x.id) || on.add(x.id); renderPanel(); } }, x.name))),
+    h('button.hot', { disabled: !on.size, onclick: safe(() => { const g = C.groupLayers(S.p, on, 'Group ' + (C.everyLayer(S.root).filter(x => x.comp).length + 1)); S.pickSet = null; S.sel = g.id; S.panel = null; commit(); }) }, `Group ${on.size}`)] }; },
+  model: l => { const m = l.model, r = (n, ...d) => plain(l, m, n, d); return { title: '3D model', body: [note('Turn it with Turn Y and Tilt X in Transform.'), r('light', 'Light from', -180, 180, 1, 35), r('bright', 'Brightness', 0, 3, .01, 1), r('shine', 'Shine', 0, 1, .01, 0), r('metal', 'Metal', 0, 1, .01, 0), chips([[false, 'Own colors'], [true, 'One color']], m.paint, v => { m.paint = v; commit(); }), m.paint && colorRow('Color', () => m.color, v => m.color = v)] }; },
+  boxes: l => { const x = l.boxes; return { title: 'Moving areas', body: [chips(BOX_STYLES, x.style, v => { x.style = v; commit(); }), h('h3.note', {}, 'Label'), chips(BOX_LABELS, x.label, v => { x.label = v; commit(); }), chips([[false, 'No lines'], [true, 'Connect with lines']], x.links, v => { x.links = v; commit(); }), colorRow('Color', () => x.color, v => x.color = v), plain(l, x, 'line', ['Line width', 1, 40, 1, 4])] }; },
+  liquify: l => {
+    const st = P.liquify.st ||= { type: 'warp', kind: 0, size: 0 }; if (!st.size) st.size = Math.round(Math.max(...sizeOf(l)) * .16); S.mode = st;
+    return { title: 'Liquify', body: [chips(DABS.map((n, i) => [i, cap(n)]), st.kind, v => { st.kind = v; renderPanel(); }, true), plain(l, st, 'size', ['Brush size', 10, 1500, 1, 200]), l.warp && control(l, l.warp.p, 'amount', ['Bend amount', -200, 200, 1, 100], { path: ['warp', 0, 'amount'] }), h('button', { disabled: !l.warp, onclick: () => { delete l.warp; commit(); } }, 'Remove bending'), h('p.note', { style: 'margin-top:12px' }, 'Add keyframes to Bend amount to make the picture move into its new shape.')] };
+  },
+  cloth: l => { const o = l.cloth, set = (k, v) => { o[k] = v; commit(); }, r = (n, ...d) => plain(l, o, n, d); return { title: 'Cloth', body: [chips([[false, 'Off'], [true, 'On']], !!o, v => { if (v) l.cloth = newCloth(); else delete l.cloth; commit(); }), !o && note('Turns the layer into a sheet of cloth that hangs and blows in the wind.'), o && h('h3.note', {}, 'Held by'), o && chips([['top', 'Top edge'], ['corners', 'Two corners'], ['left', 'Left side'], ['pins', 'Puppet pins']], o.hold, v => set('hold', v)), o?.hold === 'pins' && !l.pins.length && note('Add pins with the Puppet tool first.'), ...(o ? [r('wind', 'Wind', 0, 4, .05, 1), r('gravity', 'Gravity', -2, 4, .05, 1), r('shade', 'Shading', 0, 1, .01, 1)] : [])] }; },
   masks: (l, i = 0) => {
     const m = l.masks[i], [w, ht] = sizeOf(l), add = s => { l.masks.push(C.newMask(s, Math.round(w * .6), Math.round(s === 'ellipse' ? Math.min(w, ht) * .6 : ht * .6), s === 'path' ? { pts: [] } : {})); const n = l.masks.length - 1; S.panel = { name: 'masks', arg: n }; commit(); S.mode = { type: s === 'path' ? 'path' : 'mask', mask: n }; draw(); };
     const room = l.masks.length < C.MAX_MASKS;
@@ -409,7 +482,7 @@ const P = {
     bar(btn(S.mode?.type === 'track' ? 'Picking point' : 'Pick point', () => { S.mode = { type: 'track' }; renderPanel(); draw(); }, S.mode?.type === 'track' ? '.on' : ''), h('button.hot', { disabled: !t?.pick?.length, onclick: safe(() => runTrack(l)) }, 'Track')),
     t?.pts && h('div', { style: 'margin-top:16px' }, h('p.note', {}, `Tracked ${t.pts.length} frames. Now choose what to do with it.`), btn('Stabilize this video', () => stabilize(l)), h('h3', { style: 'font-size:14px;margin:16px 0 8px' }, 'Attach a layer to the point'), others.length ? h('div.chips', {}, others.map(o => btn(o.name, () => attach(l, o)))) : note('Add a text, picture or shape first.'))] }; },
   ai: l => { const pic = l.type === 'image'; return { title: 'AI tools', body: [note('These run on your device. Nothing is uploaded and there is nothing to pay.'), h('div.grid', { style: 'grid-template-columns:1fr 1fr' },
-    l.cutout ? btn('Show background again', () => { l.cutout = false; commit(); }) : btn('Remove background', () => aiCut(l)), pic && btn('Upscale 4×', () => aiPicture(l, 'Upscaling', AI.upscale)), pic && btn('Colorize', () => aiPicture(l, 'Colorizing', AI.colorize)), btn('Body parts', () => openPanel('parts')), !pic && btn('Follow the face', () => { openPanel('track'); return followFace(l); }), !pic && btn('Split into shots', async () => toast(await splitScenes(l))), !pic && btn('Auto captions', () => openPanel('captions'))),
+    l.cutout ? btn('Show background again', () => { l.cutout = false; commit(); }) : btn('Remove background', () => aiCut(l)), pic && btn('Upscale 4×', () => aiPicture(l, 'Upscaling', AI.upscale)), pic && btn('Colorize', () => aiPicture(l, 'Colorizing', AI.colorize)), btn('Body parts', () => openPanel('parts')), !pic && btn(l.tint ? 'Remove colors' : 'Colorize video', () => { if (!l.tint) return colorVideo(l); delete l.tint; commit(); }), !pic && btn('Moving areas', () => movingAreas(l)), !pic && btn('Follow the face', () => { openPanel('track'); return followFace(l); }), !pic && btn('Split into shots', async () => toast(await splitScenes(l))), !pic && btn('Auto captions', () => openPanel('captions'))),
     h('p.note', { style: 'margin-top:12px' }, pic ? 'Upscaling is for pictures up to 1024 pixels.' : `Works on up to ${AI.CUT_MAX} seconds per clip and takes longer than the clip itself.`)] }; },
   captions: () => ({ title: 'Auto captions', body: [note('The AI listens to your project on this device and adds timed text. Check the words, small mistakes are normal.'), chips(Object.entries(AI.LANGUAGES).map(([n, c]) => [c, n]), lang, v => { lang = v; renderPanel(); }, true), btn('Write captions', async () => { const n = await makeCaptions(lang); if (n) toast(`Added ${n} captions.`); }, '.hot'), h('div', { style: 'height:12px' }), bar(btn('Import SRT', importSubs), btn('Export SRT', exportSubs), btn('Cut silences', () => toast(cutSilences()))), h('p.note', { style: 'margin-top:12px' }, prefs.captionStyle ? 'New captions use your saved style. ' : 'To set your own caption style, edit any text and press Use for captions.', prefs.captionStyle && btn('Reset style', async () => { prefs.captionStyle = null; await savePrefs(); renderPanel(); }))] }),
   beats: () => ({ title: 'Beats', body: [note('Finds the beat in your music.'), h('div.grid', { style: 'grid-template-columns:1fr 1fr' }, btn('Mark beats', () => toast(run.beats())), btn('Cut to the beat', () => toast(beatCut())), btn('Punch on beats', () => toast(beatFx('punch'))), btn('Shake on beats', () => toast(beatFx('shake'))), btn('Flash on beats', () => toast(beatFx('flash'))), h('button', { disabled: !S.p.markers.length, onclick: () => { S.p.markers = []; commit(); } }, 'Clear markers'))] }),
@@ -421,26 +494,36 @@ const P = {
   text: l => { const x = l.text, t = h('textarea', { rows: 2, value: x.text, 'aria-label': 'Text', oninput: () => { x.text = t.value; l.name = t.value.split('\n')[0].slice(0, 24) || 'Text'; draw(); }, onchange: () => commit() }); return { title: 'Text', body: [t, h('div', { style: 'height:12px' }),
     h('div.chips.scroll', {}, Object.keys(FONTS).map(f => h('button' + (f === x.font ? '.on' : ''), { style: { fontFamily: FONTS[f] }, onclick: () => { x.font = f; commit(); } }, f)), btn('+ Add font', async () => { const [f] = await pick('.ttf,.otf,.woff,.woff2,font/*'); if (f) { x.font = await importFont(f); commit(); } })), chips([['left', 'Left'], ['center', 'Center'], ['right', 'Right']], x.align, v => { x.align = v; commit(); }),
     h('div.chips', {}, [['Bold', x.weight > 500, () => x.weight = x.weight > 500 ? 400 : 800], ['Italic', x.italic, () => x.italic = !x.italic], ['Box', x.box, () => x.box = !x.box]].map(([n, on, fn]) => h('button' + (on ? '.on' : ''), { 'aria-pressed': String(on), onclick: () => { fn(); commit(); } }, n))),
-    plain(l, x, 'size', ['Size', 10, 600, 1, 120]), colorRow('Color', () => x.color, v => x.color = v), x.box && colorRow('Box color', () => x.boxColor, v => x.boxColor = v), plain(l, x, 'stroke', ['Outline', 0, 60, 1, 0]), x.stroke > 0 && colorRow('Outline color', () => x.strokeColor, v => x.strokeColor = v), plain(l, x, 'spacing', ['Letter spacing', -20, 100, 1, 0]), plain(l, x, 'line', ['Line height', .6, 3, .05, 1.15]), btn('Use for captions', async () => { const { text, ...look } = C.clone(x); prefs.captionStyle = { ...look, y: C.at(l.props.y, local(l)) }; await savePrefs(); toast('New captions will look like this.'); })] }; },
+    plain(l, x, 'size', ['Size', 10, 600, 1, 120]), colorRow('Color', () => x.color, v => x.color = v), x.box && colorRow('Box color', () => x.boxColor, v => x.boxColor = v), plain(l, x, 'stroke', ['Outline', 0, 60, 1, 0]), x.stroke > 0 && colorRow('Outline color', () => x.strokeColor, v => x.strokeColor = v), plain(l, x, 'spacing', ['Letter spacing', -20, 100, 1, 0]), plain(l, x, 'line', ['Line height', .6, 3, .05, 1.15]), plain(l, l, 'depth', ['3D thickness', 0, 300, 1, 0]), btn('Use for captions', async () => { const { text, ...look } = C.clone(x); prefs.captionStyle = { ...look, y: C.at(l.props.y, local(l)) }; await savePrefs(); toast('New captions will look like this.'); })] }; },
   textanim: l => { const x = l.text, set = (k, v) => { x[k] = v; commit(); if (k === 'in') seek(l.start + x.inDur * .55); }; return { title: 'Animate text', body: [h('h3.note', {}, 'Move by'), chips([['char', 'Letter'], ['word', 'Word'], ['line', 'Line']], x.by, v => set('by', v)), h('h3.note', {}, 'Coming in'), chips(Object.keys(TEXT_ANIMS), x.in, v => set('in', v), true), h('h3.note', {}, 'Going out'), chips(Object.keys(TEXT_ANIMS), x.out, v => set('out', v), true), h('h3.note', {}, 'While on screen'), chips(Object.keys(TEXT_LOOPS), x.loop, v => set('loop', v), true),
     plain(l, x, 'inDur', ['In time (s)', .1, 5, .1, .8]), plain(l, x, 'outDur', ['Out time (s)', .1, 5, .1, .6])] }; },
   shapes: () => ({ title: 'Add shape', body: h('div.grid', {}, SHAPES.map(s => btn(cap(s), () => addShape(s)))) }),
   shape: l => { const x = l.shape; return { title: 'Shape', body: [chips(SHAPES, x.kind, v => { x.kind = v; if (l.name === l.name.toLowerCase()) l.name = v; commit(); }, true), colorRow('Fill', () => x.color, v => x.color = v), plain(l, x, 'w', ['Width', 4, 2400, 1, 500]), plain(l, x, 'h', ['Height', 4, 2400, 1, 500]), x.kind === 'rectangle' && plain(l, x, 'round', ['Corners', 0, 600, 1, 0]), /polygon|star/.test(x.kind) && plain(l, x, 'sides', ['Points', 3, 24, 1, 6]), plain(l, x, 'stroke', ['Outline', 0, 100, 1, 0]), x.stroke > 0 && colorRow('Outline color', () => x.strokeColor, v => x.strokeColor = v)] }; },
   solid: l => ({ title: 'Solid color', body: colorRow('Color', () => l.color, v => l.color = v) }),
-  project: () => { const p = S.p, i = h('input', { type: 'text', value: p.name, maxLength: 80, 'aria-label': 'Project name', onchange: () => { p.name = i.value.trim() || p.name; commit(); } }); return { title: 'Project', body: [i, h('h3.note', { style: 'margin-top:14px' }, 'Frame'), chips([...RATIOS.map(r => [r[0], r[0]]), ['custom', 'Custom']], RATIOS.find(r => r[1] === p.w && r[2] === p.h)?.[0] || 'custom', async v => { const r = RATIOS.find(r => r[0] === v), s = r ? [r[1], r[2]] : await askSize(p.w, p.h); if (s) setSize(...s); }), h('h3.note', {}, 'Frames per second'), chips([24, 25, 30, 50, 60], p.fps, v => { p.fps = v; commit(); }), colorRow('Background', () => p.bg, v => p.bg = v), h('div', { style: 'height:10px' }), bar(btn('Save as my default', async () => { prefs.fps = p.fps; prefs.bg = p.bg; await savePrefs(); toast('New projects will start with this frame rate and background.'); }), btn('Save backup file', () => saveFile(makeBackup(p)))), h('p.note', { style: 'margin-top:12px' }, 'Projects save automatically on this device. ', h('a', { href: 'LICENSES.txt', target: '_blank', style: 'color:inherit' }, 'Open-source licenses'))] }; },
-  export: () => { const p = S.p, k = out.height / Math.min(p.w, p.h), fps = out.fps || p.fps, w = Math.round(p.w * k / 2) * 2, ht = Math.round(p.h * k / 2) * 2, mb = (w * ht * fps * out.quality + 192000) * C.duration(p) / 8e6; return { title: 'Export', body: [h('h3.note', {}, 'Size'), chips([[720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '4K']], out.height, v => { out.height = v; renderPanel(); }), h('h3.note', {}, 'Frames per second'), chips([24, 30, 60], fps, v => { out.fps = v; renderPanel(); }), h('h3.note', {}, 'Quality'), chips([[.06, 'Small file'], [.1, 'Good'], [.18, 'Best']], out.quality, v => { out.quality = v; renderPanel(); }),
+  project: () => { const p = S.p, i = h('input', { type: 'text', value: p.name, maxLength: 80, 'aria-label': 'Project name', onchange: () => { p.name = i.value.trim() || p.name; commit(); } }); return { title: 'Project', body: [i, h('h3.note', { style: 'margin-top:14px' }, 'Frame'), chips([...RATIOS.map(r => [r[0], r[0]]), ['custom', 'Custom']], RATIOS.find(r => r[1] === p.w && r[2] === p.h)?.[0] || 'custom', async v => { const r = RATIOS.find(r => r[0] === v), s = r ? [r[1], r[2]] : await askSize(p.w, p.h); if (s) setSize(...s); }), h('h3.note', {}, 'Frames per second'), chips([24, 25, 30, 50, 60], p.fps, v => { p.fps = v; commit(); }), colorRow('Background', () => p.bg, v => p.bg = v), h('div', { style: 'height:10px' }), bar(btn('Save as my default', async () => { prefs.fps = p.fps; prefs.bg = p.bg; prefs.size = [p.w, p.h]; await savePrefs(); toast('New projects will start like this. Your size is on the home screen.'); }), btn('Save backup file', () => saveFile(makeBackup(S.root)))), h('p.note', { style: 'margin-top:12px' }, 'Projects save automatically on this device. ', h('a', { href: 'LICENSES.txt', target: '_blank', style: 'color:inherit' }, 'Open-source licenses'))] }; },
+  export: () => { const p = S.root, k = out.height / Math.min(p.w, p.h), fps = out.fps || p.fps, w = Math.round(p.w * k / 2) * 2, ht = Math.round(p.h * k / 2) * 2, mb = (w * ht * fps * out.quality + 192000) * C.duration(p) / 8e6; return { title: 'Export', body: [h('h3.note', {}, 'Size'), chips([[720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '4K']], out.height, v => { out.height = v; renderPanel(); }), h('h3.note', {}, 'Frames per second'), chips([24, 30, 60], fps, v => { out.fps = v; renderPanel(); }), h('h3.note', {}, 'Quality'), chips([[.06, 'Small file'], [.1, 'Good'], [.18, 'Best']], out.quality, v => { out.quality = v; renderPanel(); }),
     note(`${w}×${ht}, about ${Math.max(1, Math.round(mb))} MB. No watermark.`), btn('Export video', () => runExport({ height: out.height, fps, quality: out.quality }), '.hot')] }; },
 };
-const FREE = new Set(['look', 'shapes', 'captions', 'beats', 'assistant', 'project', 'export']); // panels that need no selected layer
+function ownTheme() {
+  const now = prefs.own || [0, 4, 6, 7].map(i => themeOf(prefs.theme)[i]), box = h('div.wrap', { style: 'margin-top:12px' }, h('span.note', { style: 'margin:0' }, 'Your own'), ['Background', 'Text', 'Buttons', 'Keyframes'].map((n, i) => { const c = h('input', { type: 'color', value: now[i], 'aria-label': n, title: n, oninput: () => { now[i] = c.value; prefs.own = [...now]; prefs.theme = 'Mine'; dispatchEvent(new Event('lovalook')); }, onchange: safe(async () => { await savePrefs(); renderPanel(); }) }); return c; }));
+  return box;
+}
+const FREE = new Set(['group', 'look', 'shapes', 'captions', 'beats', 'assistant', 'project', 'export']); // panels that need no selected layer
 export function buildPanel({ name, arg }, l) { return P[name] && (l || FREE.has(name)) ? P[name](l, arg) : null; }
 
-async function runExport(options) {
+async function renderFile(title, p, options) {
   let r;
-  const file = await task('Exporting video', 'Keep the app open.', async (progress, off) => {
+  return task(title, 'Keep the app open.', async (progress, off) => {
     S.busy = true; dropPreview();
     r = new Renderer(document.createElement('canvas'));
-    try { return await exportVideo(S.p, options, r, progress, off); } finally { r.destroy(); S.busy = false; layoutStage(); draw(); }
+    try { return await exportVideo(p, options, r, progress, off); } finally { r.destroy(); S.busy = false; layoutStage(); draw(); }
   });
-  if (file) { await saveFile(file); toast(window.webkit?.messageHandlers?.lova ? 'Your video is ready.' : `Saved ${file.name}.`); }
+}
+async function runExport(options) {
+  const file = await renderFile('Exporting video', S.root, options);
+  if (!file) return;
+  const url = URL.createObjectURL(file), v = h('video', { src: url, controls: true, playsInline: true, loop: true, 'aria-label': 'Your finished video' });
+  await dialog(done => [h('h2', {}, 'Your video is ready'), v, h('p', {}, `${file.name}, ${(file.size / 1e6).toFixed(1)} MB`), h('div.bar', {}, h('button', { onclick: () => done() }, 'Done'), btn(window.webkit?.messageHandlers?.lova ? 'Save or share' : 'Save file', () => saveFile(file), '.hot'))]); // stays open, so it can be shared more than once
+  v.pause(); v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url);
   return file;
 }

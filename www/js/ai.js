@@ -1,6 +1,7 @@
 // AI features as the editor sees them.
 import { mattes, loadMatte, frameReader, makeCanvas, addImage, db, RATE } from './media.js';
 import { sourceTime, clamp } from './core.js';
+import { Mover, toGray } from './track.js';
 
 let worker, seq = 0;
 const jobs = new Map();
@@ -28,7 +29,7 @@ const pixels = (src, w, h) => {
   g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, c.width, c.height);
   return g.getImageData(0, 0, c.width, c.height).data;
 };
-const fromPixels = (data, w, h) => { const c = makeCanvas(w, h); c.getContext('2d').putImageData(new ImageData(data, w, h), 0, 0); return c; };
+const fromPixels = (data, w, h) => { const c = makeCanvas(w, h); c.getContext('2d', { willReadFrequently: true } /* keeps the only copy in normal memory, where losing the graphics chip cannot blank it */).putImageData(new ImageData(data, w, h), 0, 0); return c; };
 
 export const CUT_FPS = 10, CUT_MAX = 60;
 export const PARTS = {
@@ -44,15 +45,15 @@ export function span(l, m) {
   return [a, b];
 }
 // Runs fn(picture) on a still, or on CUT_FPS frames a second of the clip.
-async function eachFrame(l, m, fn, progress, cancelled, max = CUT_MAX) {
+async function eachFrame(l, m, fn, progress, cancelled, max = CUT_MAX, fps = CUT_FPS) {
   const [a, b] = span(l, m);
   if (l.type === 'image') { await fn(m.canvas); return [a, b]; }
   if (b - a > max) throw new Error(`This works on up to ${max} seconds of video at a time. Split the clip first.`);
-  const n = Math.floor((b - a) * CUT_FPS) + 2, r = await frameReader(m, 520);
-  try { for (let i = 0; i < n; i++) { if (cancelled()) return null; await fn(await r.next(a + i / CUT_FPS)); progress((i + 1) / n); } } finally { await r.close(); }
+  const n = Math.floor((b - a) * fps) + 2, r = await frameReader(m, 520);
+  try { for (let i = 0; i < n; i++) { if (cancelled()) return null; await fn(await r.next(a + i / fps)); progress((i + 1) / n); } } finally { await r.close(); }
   return [a, b];
 }
-async function keep(id, range, size, frames) { const x = { id, start: range[0], end: range[1], fps: CUT_FPS, size, frames, stamp: Date.now() }; mattes.set(id, x); await db.put('mattes', x); return id; }
+async function keep(id, range, size, frames, fps = CUT_FPS) { const x = { id, start: range[0], end: range[1], fps, size, frames, stamp: Date.now() }; mattes.set(id, x); await db.put('mattes', x); return id; }
 // An earlier result is reused when it covers the whole clip.
 const ready = async (id, l, m) => { const x = await loadMatte(id), [a, b] = span(l, m); return x && x.start <= a + .1 && x.end >= b - .1; };
 export async function cutSubject(l, m, progress, cancelled) {
@@ -122,6 +123,27 @@ export const COLOR_SIZE = 256;
 export async function colorize(m) {
   const N = COLOR_SIZE, out = await call('colorize', { rgba: pixels(m.canvas, m.w, m.h), w: m.w, h: m.h, small: pixels(m.canvas, N, N), N });
   return addImage(fromPixels(out, m.w, m.h), m.name + ' color');
+}
+// Colors a black and white video. The AI looks at two pictures a second; the renderer blends the colors in between.
+export async function colorizeVideo(l, m, progress, cancelled) {
+  const id = m.id + ':color', frames = [], N = COLOR_SIZE, s = 128;
+  if (await ready(id, l, m)) return id;
+  const range = await eachFrame(l, m, async pic => frames.push(await call('colorize', { rgba: pixels(pic, s, s), w: s, h: s, small: pixels(pic, N, N), N })), progress, cancelled, CUT_MAX, 2);
+  return range && keep(id, range, s, frames, 2);
+}
+// Finds what moves in a clip, as boxes in video pixels over the time of the layer.
+export async function findMovement(l, m, amount, progress, cancelled) {
+  const W = 160, H = Math.max(16, Math.round(W * m.h / m.w)), fps = 12, n = Math.floor(l.dur * fps), out = [], mover = new Mover(amount), r = await frameReader(m, 320);
+  try {
+    for (let i = 0; i <= n; i++) {
+      if (cancelled()) return null;
+      const t = Math.min(i / fps, l.dur - .001), list = mover.step(toGray(pixels(await r.next(sourceTime(l, t)), W, H), W, H));
+      out.push([Math.round(t * 1000) / 1000, list.map(([id, ...b]) => [id, ...b.map((v, j) => Math.round(v * (j % 2 ? m.h / H : m.w / W)))])]);
+      progress((i + 1) / (n + 1));
+    }
+  } finally { await r.close(); }
+  if (out.length > 1) out[0][1] = out[1][1]; // the first picture has nothing to compare with
+  return out;
 }
 export const LANGUAGES = { English: 'en', Spanish: 'es', Portuguese: 'pt', French: 'fr', German: 'de', Italian: 'it', Malay: 'ms', Indonesian: 'id', Tagalog: 'tl', Chinese: 'zh', Japanese: 'ja', Korean: 'ko', Hindi: 'hi', Arabic: 'ar', Russian: 'ru', Vietnamese: 'vi', Thai: 'th', Turkish: 'tr' };
 // sound: [left, right] at RATE. Returns short caption lines with times in seconds.

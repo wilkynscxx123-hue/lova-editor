@@ -37,6 +37,28 @@ export class PointTracker {
     return best;
   }
 }
+// Boxes around whatever changed since the frame before. Each box keeps its number while it can be followed.
+export class Mover {
+  constructor(amount = .5) { this.limit = 26 - amount * 21; this.boxes = []; this.count = 0; }
+  step(f) {
+    const C = 5, X = Math.floor(f.w / C), Y = Math.floor(f.h / C), on = new Uint8Array(X * Y), old = this.last; this.last = f;
+    if (!old) return [];
+    for (let y = 0; y < Y; y++) for (let x = 0; x < X; x++) { let s = 0; for (let j = 0; j < C; j++) for (let i = 0; i < C; i++) { const q = (y * C + j) * f.w + x * C + i; s += Math.abs(f.g[q] - old.g[q]); } on[y * X + x] = s / (C * C) > this.limit ? 1 : 0; }
+    const found = [];
+    for (let s = 0; s < on.length; s++) {
+      if (on[s] !== 1) continue;
+      const todo = [s]; let a = X, b = Y, c = 0, d = 0, n = 0; on[s] = 2;
+      while (todo.length) { const q = todo.pop(), x = q % X, y = Math.floor(q / X); n++; a = Math.min(a, x); b = Math.min(b, y); c = Math.max(c, x + 1); d = Math.max(d, y + 1); for (let j = -4; j <= 4; j++) for (let i = -4; i <= 4; i++) { const u = x + i, v = y + j; if (u >= 0 && v >= 0 && u < X && v < Y && on[v * X + u] === 1) { on[v * X + u] = 2; todo.push(v * X + u); } } }
+      if (n > 1) found.push({ n, b: [a * C, b * C, (c - a) * C, (d - b) * C] });
+    }
+    const free = [...this.boxes], next = found.sort((p, q) => q.n - p.n).slice(0, 12).map(({ b }) => {
+      const mid = o => [o[1] + o[3] / 2, o[2] + o[4] / 2], me = mid([0, ...b]), near = free.map((o, i) => [Math.hypot(mid(o)[0] - me[0], mid(o)[1] - me[1]), i]).sort((p, q) => p[0] - q[0])[0];
+      if (near && near[0] < f.w * .16) { const [o] = free.splice(near[1], 1); return [o[0], ...b.map((v, i) => o[i + 1] * .4 + v * .6)]; }
+      return [++this.count, ...b];
+    });
+    return this.boxes = next;
+  }
+}
 // pcm: Int16 or float mono. Returns beat times in seconds.
 export function beats(pcm, rate, gap = .24) {
   const hop = Math.round(rate / 100), n = Math.floor(pcm.length / hop), e = new Float32Array(n);

@@ -71,7 +71,13 @@ export function toggleKey(o, name, t) {
 }
 
 // Every object on a layer that can hold animated values.
-export const animated = l => [l.props, ...l.fx.map(f => f.p), ...l.masks.map(m => m.p), ...l.pins];
+export const animated = l => [l.props, ...l.fx.map(f => f.p), ...l.masks.map(m => m.p), ...l.pins, ...(l.warp ? [l.warp.p] : [])];
+// Every animated value of a layer with a path that finds it again after an undo.
+export function tracks(l) {
+  const out = [], add = (o, path, of) => Object.keys(o).forEach(n => isAnim(o[n]) && out.push({ o, n, p: o[n], path: [...path, n], of }));
+  add(l.props, ['props']); l.fx.forEach(f => add(f.p, ['fx', f.id], f)); l.masks.forEach((m, i) => add(m.p, ['mask', i], m)); l.pins.forEach((n, i) => add(n, ['pin', i], n)); if (l.warp) add(l.warp.p, ['warp', 0], l.warp);
+  return out;
+}
 const eachAnim = (l, fn) => animated(l).forEach(o => Object.keys(o).forEach(n => isAnim(o[n]) && fn(o[n], o, n)));
 export function keyTimes(l) {
   const s = new Set();
@@ -94,6 +100,25 @@ export const VISUAL = l => l.type !== 'audio' && l.type !== 'camera' && l.type !
 export const MOVABLE = l => l.type !== 'audio' && l.type !== 'camera' && l.type !== 'adjust';
 export const TIMED = l => l.type === 'video' || l.type === 'audio';
 export const duration = p => p.layers.reduce((m, l) => Math.max(m, l.start + l.dur), 0);
+// Groups hold a small project of their own in l.comp.
+export const everyLayer = p => p.layers.flatMap(l => l.comp ? [l, ...everyLayer(l.comp)] : [l]);
+export const compTime = (l, t) => Math.min(sourceTime(l, t - l.start), duration(l.comp) - .001);
+// Calls fn(layer, time inside its own project, is it showing, how fast that project runs) for layers at every depth.
+export function walk(p, t, fn, on = true, rate = 1) {
+  for (const l of p.layers) {
+    const here = on && active(l, t);
+    fn(l, t, here, rate);
+    if (l.comp) walk(l.comp, compTime(l, t), fn, here, rate * at(l.props.speed, t - l.start));
+  }
+}
+// A copy needs its own ids at every depth, because videos and pictures are remembered by layer id.
+export function renew(l) {
+  l.id = uid();
+  if (!l.comp) return l;
+  const ids = new Map(l.comp.layers.map(x => { const old = x.id; return [old, renew(x).id]; }));
+  l.comp.layers.forEach(x => { if (x.parent) x.parent = ids.get(x.parent); x.fx.forEach(f => { if (f.map) f.map = ids.get(f.map); }); });
+  return l;
+}
 export const active = (l, t) => !l.hidden && t >= l.start - 1e-6 && t < l.start + l.dur - 1e-6;
 
 // Speed curves: source time is the integral of the speed property.
@@ -139,14 +164,15 @@ export function split(p, l, t) {
   if (d < .05 || d > l.dur - .05) return null;
   l.group ||= uid();
   const b = clone(l);
-  b.id = uid(); b.start = t; b.dur = l.dur - d; b.srcIn = sourceTime(l, d);
+  renew(b); b.start = t; b.dur = l.dur - d; b.srcIn = sourceTime(l, d);
   shiftKeys(b, -d); // keys before 0 stay, so the curve is unchanged across the cut
-  l.dur = d; l.fadeOut = 0; b.fadeIn = 0;
+  l.dur = d; l.fadeOut = 0; b.fadeIn = 0; if (b.cloth) b.cloth.from = (b.cloth.from || 0) + d;
   if (l.text) { l.text.out = 'none'; b.text.in = 'none'; }
   p.layers.splice(p.layers.indexOf(l) + 1, 0, b);
   return b;
 }
-export function trimStart(l, t) {
+// stay: keyframes keep their distance from the layer's new start, instead of their place in the project.
+export function trimStart(l, t, stay) {
   let d = Math.min(t - l.start, l.dur - .1);
   d = Math.max(d, -l.start);
   if (TIMED(l) && d < 0) {
@@ -154,7 +180,7 @@ export function trimStart(l, t) {
     if (s > 0) d = Math.max(d, -l.srcIn / s);
   }
   l.srcIn = sourceTime(l, d);
-  shiftKeys(l, -d);
+  if (!stay) shiftKeys(l, -d); else if (isAnim(l.props.speed)) l.props.speed.k.forEach(k => k.t -= d);
   l.start += d; l.dur -= d;
 }
 export const trimEnd = (l, t, mediaDur) => { l.dur = clamp(t - l.start, .1, Math.max(.1, maxDur(l, mediaDur))); };
@@ -186,13 +212,17 @@ function localMatrix(l, t) {
 export const layerMatrix = (p, l, t, dz = 0) => toFrame(p, l, t, dz ? mul(localMatrix(l, t), T(0, 0, dz)) : localMatrix(l, t));
 // The space a layer's position is measured in, at the layer's depth. Used to make dragging follow the finger.
 export const dragMatrix = (p, l, t) => toFrame(p, l, t, new Float32Array(T(0, 0, at(l.props.z, t - l.start))));
-function toFrame(p, l, t, m) {
+export function worldMatrix(p, l, t, m = localMatrix(l, t)) { // before perspective
   for (let q = parentOf(p, l), i = 0; q && i < 32; q = parentOf(p, q), i++) m = mul(localMatrix(q, t), m);
   const cam = !l.flat && l.type !== 'adjust' && cameraAt(p, t);
   if (cam) {
     const c = n => at(cam.props[n], t - cam.start);
     m = [S(c('scale') / 100), RZ(-c('rot')), RX(-c('rx')), RY(-c('ry')), T(-c('x'), -c('y'), -c('z')), m].reduce(mul);
   }
+  return m;
+}
+function toFrame(p, l, t, m) {
+  m = worldMatrix(p, l, t, m);
   const dist = Math.max(p.w, p.h) * 1.2; // the z=0 plane maps 1:1 to the frame
   return mul([2 / p.w, 0, 0, 0, 0, -2 / p.h, 0, 0, 0, 0, 0, -1 / dist, 0, 0, 0, 1], m);
 }
@@ -230,7 +260,7 @@ export function flipKeys(l) {
   eachAnim(l, p => { const e = p.k.map(x => x.e); p.k = p.k.map((x, i) => ({ ...x, t: a + b - x.t, e: Array.isArray(e[i - 1]) ? [1 - e[i - 1][2], 1 - e[i - 1][3], 1 - e[i - 1][0], 1 - e[i - 1][1]] : e[i - 1] || EASES.Smooth })).reverse(); });
 }
 // A saved look: effects and movement, but not where the layer sits or what it shows.
-export const lookOf = l => clone({ fx: l.fx, props: Object.fromEntries(Object.entries(l.props).filter(([n, v]) => isAnim(v) && n !== 'speed')), blend: l.blend, dur: l.dur });
+export const lookOf = l => clone({ fx: l.fx.map(({ map, ...f }) => f), props: Object.fromEntries(Object.entries(l.props).filter(([n, v]) => isAnim(v) && n !== 'speed')), blend: l.blend, dur: l.dur });
 export function applyLookTo(l, look) {
   const k = l.dur / look.dur, x = clone(look), fit = o => Object.values(o).forEach(p => isAnim(p) && p.k.forEach(q => q.t *= k));
   x.fx.forEach(f => { f.id = uid(); fit(f.p); }); fit(x.props);
@@ -242,18 +272,51 @@ export function cutOut(p, gaps) {
     for (const l of [...p.layers]) {
       const end = l.start + l.dur;
       if (end <= a || l.start >= b) continue;
-      if (!TIMED(l) && l.type !== 'image') { l.dur = Math.max(.1, l.dur - (Math.min(b, end) - Math.max(a, l.start))); if (l.start > a) l.start = b; continue; } // text and overlays just get shorter
+      if (!TIMED(l) && l.type !== 'image' && !l.comp) { l.dur = Math.max(.1, l.dur - (Math.min(b, end) - Math.max(a, l.start))); if (l.start > a) l.start = b; continue; } // text and overlays just get shorter
       const before = a - l.start > .05, after = end - b > .05, tail = after && clone(l);
       if (before) { l.dur = a - l.start; l.fadeOut = 0; }
       if (tail) {
         l.group ||= uid(); tail.group = l.group;
-        if (before) tail.id = uid();
+        if (before) renew(tail);
         tail.fadeIn = 0; trimStart(tail, b); p.layers.splice(p.layers.indexOf(l) + (before ? 1 : 0), before ? 0 : 1, tail);
       } else if (!before) p.layers.splice(p.layers.indexOf(l), 1);
     }
     p.layers.forEach(l => { if (l.start >= b - 1e-6) l.start -= b - a; });
     p.markers = p.markers.filter(m => m < a || m > b).map(m => m > b ? m - (b - a) : m);
   }
+}
+// Puts layers into one group. Layers they are linked to come along, so nothing jumps.
+export function groupLayers(p, ids, name = 'Group') {
+  const inn = new Set(ids);
+  for (let n = -1; n !== inn.size;) {
+    n = inn.size;
+    p.layers.forEach((l, i) => {
+      const above = l.matteBy && p.layers[i - 1];
+      if (inn.has(l.id)) { if (l.parent) inn.add(l.parent); if (above) inn.add(above.id); l.fx.forEach(f => f.map && inn.add(f.map)); }
+      else if (l.parent && inn.has(l.parent) || above && inn.has(above.id) || l.fx.some(f => inn.has(f.map))) inn.add(l.id);
+    });
+  }
+  const list = p.layers.filter(l => inn.has(l.id));
+  if (!list.length) return null;
+  const from = Math.min(...list.map(l => l.start)), end = Math.max(...list.map(l => l.start + l.dur)), i = p.layers.indexOf(list[0]);
+  const g = newLayer('comp', name, from, end - from, { comp: { ...newProject(name, p.w, p.h, p.fps), layers: list } });
+  list.forEach(l => { l.start -= from; });
+  p.layers = p.layers.filter(l => !inn.has(l.id)); p.layers.splice(i, 0, g);
+  return g;
+}
+// Takes a group apart again. If the group itself was moved, a null carries that movement.
+export function ungroup(p, g) {
+  const a = g.srcIn, b = a + g.dur, list = g.comp.layers.filter(l => l.start < b - .01 && l.start + l.dur > a + .01);
+  const moved = Object.keys(PROPS).some(n => !['speed', 'volume', 'opacity'].includes(n) && (isAnim(g.props[n]) || g.props[n] !== PROPS[n][4])) || g.parent;
+  const hub = moved && newLayer('null', g.name, g.start, g.dur, { props: clone(g.props), ...(g.parent ? { parent: g.parent } : {}) });
+  list.forEach(l => {
+    if (l.start < a) trimStart(l, a);
+    if (l.start + l.dur > b) trimEnd(l, b);
+    l.start += g.start - a; if (hub && MOVABLE(l) && !l.parent) l.parent = hub.id;
+  });
+  p.layers.splice(p.layers.indexOf(g), 1, ...(hub ? [hub] : []), ...list);
+  p.layers.forEach(l => { if (l.parent === g.id) { if (hub) l.parent = hub.id; else delete l.parent; } });
+  return list;
 }
 export function moveRow(p, l, by) {
   const rows = rowsOf(p), i = rows.findIndex(r => r.includes(l)), j = clamp(i + by, 0, rows.length - 1);

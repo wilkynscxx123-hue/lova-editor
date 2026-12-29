@@ -1,5 +1,5 @@
 // Draws text and shape layers to a canvas, including per letter, word or line text animation.
-import { clamp } from './core.js';
+import { at, clamp } from './core.js';
 
 export const FONTS = {
   System: 'system-ui, -apple-system, sans-serif', Avenir: '"Avenir Next", Avenir, "Segoe UI", sans-serif', Futura: 'Futura, "Century Gothic", sans-serif',
@@ -22,12 +22,22 @@ export const TEXT_ANIMS = {
   slide: (p, s) => ({ a: p, x: -(1 - ease(p)) * s * 1.5 }),
   swing: (p, s) => ({ a: Math.min(1, p * 2), r: (1 - back(p)) * -1.4, y: (1 - ease(p)) * s * .3 }),
   zoom: p => ({ a: p, s: 1 + (1 - ease(p)) * 2 }),
+  bounce: (p, s) => ({ a: Math.min(1, p * 4), y: -Math.abs(Math.cos(p * 7.85)) * (1 - p) ** 1.5 * s * 1.6 }),
+  spin: p => ({ a: Math.min(1, p * 2), r: (1 - ease(p)) * 6.28, s: .2 + .8 * ease(p) }),
+  scatter: (p, s, i) => ({ a: ease(p), x: Math.sin(i * 91.7) * (1 - ease(p)) * s * 4, y: Math.cos(i * 47.3) * (1 - ease(p)) * s * 4, r: Math.sin(i * 13.1) * (1 - ease(p)) * 3 }),
+  elastic: p => ({ a: Math.min(1, p * 4), s: p >= 1 ? 1 : 1 - Math.cos(p * 18) * Math.exp(-p * 5.5) }),
+  curtain: (p, s, i) => ({ a: p, y: (i % 2 ? 1 : -1) * (1 - ease(p)) * s }),
+  flicker: (p, s, i) => ({ a: p >= 1 ? 1 : Math.sin(i * 7 + Math.floor(p * 14) * 5.3) > .3 - p ? 1 : .08 }),
 };
 export const TEXT_LOOPS = {
   none: null,
   wave: (t, i, s) => ({ y: Math.sin(t * 5 - i * .5) * s * .12 }),
   jitter: (t, i, s) => ({ x: Math.sin(Math.floor(t * 12) * 12.9 + i * 78.2) * s * .035, y: Math.cos(Math.floor(t * 12) * 39.3 + i * 11.1) * s * .035 }),
   pulse: (t, i) => ({ s: 1 + Math.sin(t * 5 - i * .3) * .08 }),
+  hop: (t, i, s) => ({ y: -(Math.max(0, Math.sin(t * 6 - i * .45)) ** 2) * s * .3 }),
+  blink: (t, i) => ({ a: Math.sin(t * 6 - i * .6) > -.4 ? 1 : .15 }),
+  orbit: (t, i, s) => ({ x: Math.cos(t * 4 - i * .5) * s * .07, y: Math.sin(t * 4 - i * .5) * s * .07 }),
+  breathe: t => ({ s: 1 + Math.sin(t * 2.5) * .05 }),
   sway: (t, i) => ({ r: Math.sin(t * 3 - i * .4) * .12 }),
 };
 const graphemes = globalThis.Intl?.Segmenter ? s => [...new Intl.Segmenter().segment(s)].map(x => x.segment) : s => Array.from(s);
@@ -94,8 +104,8 @@ export function drawText(l, k, wrap, scale) {
     const pass = fn => units.forEach(u => {
       const o = { x: 0, y: 0, s: 1, r: 0, a: 1 };
       const add = v => { if (v) { o.x += v.x || 0; o.y += v.y || 0; o.s *= v.s ?? 1; o.r += v.r || 0; o.a *= v.a ?? 1; } };
-      if (k < tx.inDur) add(TEXT_ANIMS[tx.in]?.(progress(k, tx.inDur, count, u.n), tx.size));
-      if (k > l.dur - tx.outDur) add(TEXT_ANIMS[tx.out]?.(progress(l.dur - k, tx.outDur, count, u.n), tx.size));
+      if (k < tx.inDur) add(TEXT_ANIMS[tx.in]?.(progress(k, tx.inDur, count, u.n), tx.size, u.n));
+      if (k > l.dur - tx.outDur) add(TEXT_ANIMS[tx.out]?.(progress(l.dur - k, tx.outDur, count, u.n), tx.size, u.n));
       add(TEXT_LOOPS[tx.loop]?.(k, u.n, tx.size));
       if (o.a <= 0 || o.s <= 0) return;
       g.save(); g.globalAlpha = clamp(o.a, 0, 1); g.translate(u.x + u.w / 2 + o.x, u.y + o.y); g.rotate(o.r); g.scale(o.s, o.s); fn(u); g.restore();
@@ -132,6 +142,30 @@ export function drawShape(l, scale) {
     g.fillStyle = s.color; g.fill(); c.version = ++version;
   }
   return { el: c.el, version: c.version, w, h, mip: true };
+}
+// Boxes that follow the moving things in a clip. x.data is [[seconds, [[id, x, y, w, h], ...]], ...].
+export const BOX_STYLES = ['corners', 'full', 'cross', 'filled'], BOX_LABELS = ['number', 'position', 'none'];
+export function drawBoxes(l, k, scale) {
+  const x = l.boxes, c = surface(l), s = Math.min(1, Math.max(.25, scale * at(l.props.scale, k) / 100 * 1.5, 640 / Math.max(x.w, x.h)));
+  let i = x.data.findLastIndex(d => d[0] <= k + 1e-3); if (i < 0) i = 0;
+  const { data, ...look } = x, key = i + JSON.stringify(look) + s;
+  if (c.key !== key) {
+    c.key = key; c.el.width = Math.ceil(x.w * s); c.el.height = Math.ceil(x.h * s);
+    const g = c.el.getContext('2d'), list = data[i]?.[1] || [], u = Math.max(x.w, x.h) / 100;
+    g.scale(s, s); g.strokeStyle = g.fillStyle = x.color; g.lineWidth = x.line; g.font = `600 ${u * 1.7}px ${FONTS.Mono}`;
+    if (x.links) list.forEach((a, n) => { const b = list[n + 1]; if (b) { g.globalAlpha = .6; g.beginPath(); g.moveTo(a[1] + a[3] / 2, a[2] + a[4] / 2); g.lineTo(b[1] + b[3] / 2, b[2] + b[4] / 2); g.stroke(); g.globalAlpha = 1; } });
+    for (const [id, X, Y, W, H] of list) {
+      const q = Math.min(W, H) * .25; g.beginPath();
+      if (x.style === 'corners') for (const [a, b, p, r] of [[X, Y, 1, 1], [X + W, Y, -1, 1], [X, Y + H, 1, -1], [X + W, Y + H, -1, -1]]) { g.moveTo(a + p * q, b); g.lineTo(a, b); g.lineTo(a, b + r * q); }
+      else if (x.style === 'cross') { const a = X + W / 2, b = Y + H / 2; g.moveTo(a - q, b); g.lineTo(a + q, b); g.moveTo(a, b - q); g.lineTo(a, b + q); }
+      else g.rect(X, Y, W, H);
+      if (x.style === 'filled') { g.globalAlpha = .3; g.fill(); g.globalAlpha = 1; }
+      g.stroke();
+      if (x.label !== 'none') g.fillText(x.label === 'number' ? String(id).padStart(2, '0') : `${Math.round(X + W / 2)}, ${Math.round(Y + H / 2)}`, X, Y - u * .6);
+    }
+    c.version = ++version;
+  }
+  return { el: c.el, version: c.version, w: x.w, h: x.h };
 }
 export function drawSolid(l, w, h) {
   const c = surface(l), color = l.color || '#ffffff';

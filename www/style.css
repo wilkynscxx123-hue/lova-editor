@@ -37,8 +37,9 @@ h1,h2,h3{font-family:ui-rounded,system-ui,sans-serif;margin:0}
 .clip .pic{position:absolute;inset:0;background-size:auto 100%;background-repeat:repeat-x;opacity:.42}
 .clip span{position:sticky;left:10px;display:inline-block;padding:3px 0 0 10px;font-size:11px;font-weight:600;white-space:nowrap;text-shadow:0 1px 3px #0009;pointer-events:none}
 .clip.off{opacity:.4}.clip.sel{box-shadow:inset 0 0 0 2px var(--ink);touch-action:none;cursor:grab}
+.lane{position:relative;height:26px;border-bottom:1px solid var(--s2)}.lane span{position:sticky;left:8px;font-size:11px;line-height:25px;color:var(--dim);white-space:nowrap;pointer-events:none}
 .clip .h{position:absolute;top:0;bottom:0;width:20px;background:var(--ink);touch-action:none;cursor:ew-resize;z-index:2}.clip .h::after{content:"";position:absolute;left:9px;top:13px;height:16px;width:2px;background:var(--bg)}.clip .h.l{left:0}.clip .h.r{right:0}
-.clip .k{position:absolute;bottom:3px;width:22px;height:22px;margin-left:-11px;min-height:0;padding:0;background:none;touch-action:none;z-index:3}.clip .k::after{content:"";position:absolute;left:6px;top:8px;width:9px;height:9px;background:var(--key);transform:rotate(45deg);border-radius:2px;box-shadow:0 0 0 1px #0008}
+.clip .k,.lane .k{position:absolute;bottom:2px;width:22px;height:22px;margin-left:-11px;min-height:0;padding:0;background:none;touch-action:none;z-index:3}.clip .k::after,.lane .k::after{content:"";position:absolute;left:6px;top:8px;width:9px;height:9px;background:var(--key);transform:rotate(45deg);border-radius:2px;box-shadow:0 0 0 1px #0008}
 #tools{display:flex;overflow-x:auto;scrollbar-width:none;padding:6px 6px calc(env(safe-area-inset-bottom) + 6px);background:var(--bg)}#tools::-webkit-scrollbar{display:none}
 #tools button{flex:none;width:68px;height:58px;padding:0;background:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;font-size:11px;color:var(--ink)}#tools button.back{width:46px;background:var(--s2);margin-right:4px}
 #panel{background:var(--bg);display:flex;flex-direction:column;height:min(40vh,380px);min-height:0}#panel>header{display:flex;align-items:center;gap:6px;padding:4px 6px 4px 16px;border-bottom:1px solid var(--s2)}#panel h2{font-size:16px;flex:1}
@@ -69,3 +70,5 @@ progress{width:100%;height:8px;appearance:none;-webkit-appearance:none;border:0;
 @media (max-width:819px){#editor[data-layout=preview]{grid-template-rows:auto minmax(120px,1fr) auto 132px auto}#editor[data-layout=timeline]{grid-template-rows:auto minmax(110px,.62fr) auto minmax(0,1fr) auto}
 #editor[data-layout=middle]{grid-template-rows:auto auto minmax(0,30vh) minmax(120px,1fr) auto}#editor[data-layout=middle] #transport{grid-row:2}#editor[data-layout=middle] #timeline{grid-row:3}#editor[data-layout=middle] #stage{grid-row:4}
 #editor.open:not([data-layout=middle]){grid-template-rows:auto minmax(120px,1fr) auto 86px auto}#editor.open[data-layout=middle]{grid-template-rows:auto auto 86px minmax(120px,1fr) auto}}
+#dialog video{width:100%;max-height:52vh;border-radius:12px;background:#000;display:block;margin-bottom:16px}
+[dir=rtl] .chips.scroll,[dir=rtl] .prop{direction:rtl}
